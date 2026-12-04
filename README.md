@@ -16,7 +16,7 @@
 
 <br>
 
-[![Join CoreBuilders Discord](https://invidget.switchblade.xyz/corebuilders)](https://discord.gg/corebuilders)
+[![Join Qwertze's Hang Spot](https://invidget.switchblade.xyz/Sguu9JK7qa)](https://discord.gg/Sguu9JK7qa)
 
 </div>
 
