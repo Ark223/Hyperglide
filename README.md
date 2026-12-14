@@ -41,7 +41,6 @@ Alternatively, use the corresponding Baritone library included in the `/libs` fo
 - **Air Place** - Allows blocks to be placed in the air without requiring the adjacent surface
 - **Auto Pilot** - Automatically navigates through the nether using calculated travel route
 - **Auto Web** - Places cobwebs around selected entities with optional movement prediction
-- **Block Farm** - Automates placing and breaking blocks for extremely fast repeated farming
 - **Bounce Fly** - Uses elytra bouncing for fast highway travel with optional obstacle passing
 - **Control Fly** - Provides controlled elytra flight with automatic stabilization and boosting
 - **Deep Trace** - Highlights unusual dropped items and dungeon mobs below the surface
@@ -58,7 +57,6 @@ Alternatively, use the corresponding Baritone library included in the `/libs` fo
 - **No Sprint FOV** - Removes vanilla sprinting zoom effects for a more consistent field of view
 - **Overview** - Displays a content icon on shulker boxes and bundles for quick identification
 - **Raid Starter** - Automatically drinks ominous bottles to start the raid for repeated farming
-- **Rocket Boost** - Enhances firework rocket acceleration during elytra flight for faster travel
 - **Self Trapper** - Builds a configurable block trap around the player with queued placements
 - **Trigger Bot** - Attacks selected entities under the crosshair, including targets through walls
 
