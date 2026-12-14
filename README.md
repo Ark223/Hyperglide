@@ -50,7 +50,7 @@ Alternatively, use the corresponding Baritone library included in the `/libs` fo
 - **Fast Portal** - Builds nearby nether portals in the direction you're facing and lights them
 - **FD3 Crafter** - Strictly crafts all FD3 firework rockets from available inventory ingredients
 - **Force Log** - Disconnects when a whitelisted player sends the configured whisper message
-- **Mining Tweaks** - Enables packet mining, including fast remine and double-break support
+- **Mining Tweaks** - Enables packet mining with double-break support and additional features
 - **Multi Scanner** - Analyzes nether chunks to detect portal skips and optimize area coverage
 - **Navigation** - Provides a map of the nether highway network with interactive route planning
 - **No Coord Leak** - Prevents chat message containing coordinates from being sent by accident

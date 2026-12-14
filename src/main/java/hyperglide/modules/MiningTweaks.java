@@ -32,8 +32,8 @@ import java.util.Iterator;
 import java.util.stream.IntStream;
 
 public class MiningTweaks extends Module {
-    private static final int interval = 40;
-    private static final long pause = 275;
+    private static final int interval = 30;
+    private static final long pause = 250;
 
     private static final int haxis = 16;
     private static final int yaxis = 8;
