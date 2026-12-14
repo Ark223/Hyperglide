@@ -53,7 +53,6 @@ public class Hyperglide extends MeteorAddon implements AbstractGameEventListener
         new Entry(Overview::new),
         new Entry(RaidStarter::new),
         new Entry(SelfTrapper::new),
-        new Entry(SpawnerESP::new),
         new Entry(TriggerBot::new)
     };
 
