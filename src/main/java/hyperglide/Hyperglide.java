@@ -36,7 +36,6 @@ public class Hyperglide extends MeteorAddon implements AbstractGameEventListener
         new Entry(AirPlace::new),
         new Entry(AutoPilot::new),
         new Entry(AutoWeb::new),
-        new Entry(BlockFarm::new),
         new Entry(BounceFly::new),
         new Entry(ControlFly::new),
         new Entry(DeepTrace::new),
@@ -53,9 +52,9 @@ public class Hyperglide extends MeteorAddon implements AbstractGameEventListener
         new Entry(NoSprintFov::new),
         new Entry(Overview::new),
         new Entry(RaidStarter::new),
-        new Entry(RocketBoost::new),
         new Entry(SelfTrapper::new),
-        new Entry(TriggerBot::new),
+        new Entry(SpawnerESP::new),
+        new Entry(TriggerBot::new)
     };
 
     /**
