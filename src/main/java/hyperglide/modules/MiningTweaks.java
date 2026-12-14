@@ -15,40 +15,36 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.FluidBlock;
+import net.minecraft.client.world.ClientChunkManager;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket.Action;
 import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
+import net.minecraft.world.chunk.WorldChunk;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.stream.IntStream;
 
 public class MiningTweaks extends Module {
-    private static final double threshold = 0.7;
-    private static final double reach = 6.0;
-
+    private static final int interval = 40;
     private static final long pause = 275;
-    private static final long restart = 300;
 
-    private static final int bursts = 22;
-    private static final int height = 1024;
+    private static final int haxis = 16;
+    private static final int yaxis = 8;
+    private static final int limit = 7;
+
+    private static final double reach = 5.0;
+    private static final double threshold = 0.7;
+    private static final double standard = 1.0;
 
     private final SettingGroup general = this.settings.getDefaultGroup();
     private final SettingGroup visuals = this.settings.createGroup("Visuals");
-
-    private final Setting<Boolean> remine = this.general.add(new BoolSetting.Builder()
-        .name("instant-remine")
-        .description("Instantly mines the last broken block when replaced.")
-        .defaultValue(false)
-        .build()
-    );
 
     private final Setting<Boolean> swapback = this.general.add(new BoolSetting.Builder()
         .name("swap-hand-back")
@@ -69,7 +65,7 @@ public class MiningTweaks extends Module {
     private final Setting<Integer> timeout = this.general.add(new IntSetting.Builder()
         .name("packet-timeout")
         .description("Ticks to wait for server to confirm a block was broken.")
-        .defaultValue(6)
+        .defaultValue(4)
         .min(1)
         .sliderMax(10)
         .build()
@@ -78,7 +74,7 @@ public class MiningTweaks extends Module {
     private final Setting<Integer> cooldown = this.general.add(new IntSetting.Builder()
         .name("retry-cooldown")
         .description("Delay in ticks before starting another mining attempt.")
-        .defaultValue(7)
+        .defaultValue(5)
         .min(1)
         .sliderMax(10)
         .build()
@@ -166,17 +162,16 @@ public class MiningTweaks extends Module {
     );
 
     private final Deque<Request> queue = new ArrayDeque<>();
-    private final Deque<Retry> waiting = new ArrayDeque<>();
 
     private Target primary;
     private Target secondary;
-    private Request last;
+    private ClientWorld world;
+    private BlockPos decoy;
 
+    private int scan;
     private int tick;
     private int slot;
     private long ready;
-    private long stopped;
-    private boolean fast;
 
     public MiningTweaks() {
         super(Hyperglide.CATEGORY, "mining-tweaks",
@@ -197,78 +192,72 @@ public class MiningTweaks extends Module {
      */
     @Override
     public void onDeactivate() {
-        Target primary = this.primary;
-        Target secondary = this.secondary;
-
-        if (primary != null && !primary.finished) {
-            this.action(primary, Action.ABORT_DESTROY_BLOCK, primary.pos);
+        if (Client.ready() && Client.interaction() &&
+            this.mc.world == this.world) {
+            this.abort(this.primary);
+            this.abort(this.secondary);
+            this.restore();
         }
 
-        if (secondary != null && !secondary.finished) {
-            this.action(secondary, Action.ABORT_DESTROY_BLOCK, secondary.pos);
-        }
-
-        this.restore();
         this.reset();
     }
 
     //region Event handlers
 
     /**
-     * Updates queues, retries, remine state and active mining targets.
+     * Updates active mining targets and queued requests.
      *
      * @param event pre-tick event
      */
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (!Client.ready() || !Client.interaction()) {
-            return;
+        if (this.world != this.mc.world) {
+            this.reset();
         }
 
-        if (Player.consuming()) {
-            this.pause();
+        if (!Client.ready() || Player.consuming()) {
             return;
         }
 
         this.tick++;
-
-        this.promote();
         this.clean();
 
         this.update(this.secondary);
         this.update(this.primary);
-
         this.fill();
-        if (!this.remine()) this.restore();
+
+        if (this.idle()) this.restore();
+        this.refresh();
     }
 
     /**
-     * Renders queued blocks and active mining progress.
+     * Renders mining progress, queued blocks and the decoy.
      *
      * @param event 3D render event
      */
     @EventHandler
     private void onRender(Render3DEvent event) {
-        if (!this.render.get()) return;
-
-        for (Request request : this.queue) {
-            Render.box(event, request.pos,
-                this.qside.get(), this.qline.get(), this.shape.get()
-            );
+        if (!Client.ready() || !this.render.get() ||
+            this.world != this.mc.world) {
+            return;
         }
 
-        for (Retry retry : this.waiting) {
-            Render.box(event, retry.request.pos,
-                this.qside.get(), this.qline.get(), this.shape.get()
+        for (Request request : this.queue) {
+            Render.box(event, request.pos, this.qside.get(),
+                this.qline.get(), this.shape.get()
             );
         }
 
         if (this.secondary != null) {
-            this.box(event, this.secondary, this.sside.get(), this.sline.get());
+            this.box(event, this.secondary,
+                this.sside.get(), this.sline.get()
+            );
         }
 
         if (this.primary != null) {
-            this.box(event, this.primary, this.pside.get(), this.pline.get());
+            this.box(event, this.primary,
+                this.pside.get(), this.pline.get()
+            );
         }
     }
 
@@ -277,80 +266,35 @@ public class MiningTweaks extends Module {
     //region State management
 
     /**
-     * Checks whether instant remine is enabled.
-     *
-     * @return true when instant remine is enabled
-     */
-    public boolean instant() {
-        return this.remine.get();
-    }
-
-    /**
-     * Changes the instant remine setting.
-     *
-     * @param enabled whether instant remine should be enabled
-     */
-    public void instant(boolean enabled) {
-        this.remine.set(enabled);
-    }
-
-    /**
-     * Checks whether a position is armed for instant remine.
-     *
-     * @param pos block position to check
-     * @return true when the position is stored for instant remine
-     */
-    public boolean armed(BlockPos pos) {
-        return this.remine.get()
-            && this.last != null
-            && this.last.pos.equals(pos);
-    }
-
-    /**
      * Clears queues, targets, timers and mining state.
      */
     private void reset() {
         this.queue.clear();
-        this.waiting.clear();
 
         this.primary = null;
         this.secondary = null;
-        this.last = null;
+        this.world = this.mc.world;
+        this.decoy = null;
 
+        this.scan = 0;
         this.tick = 0;
         this.slot = -1;
         this.ready = 0;
-        this.stopped = 0;
+    }
 
-        this.fast = false;
+    /**
+     * Checks whether all mining operations have finished.
+     *
+     * @return true when no mining work remains
+     */
+    private boolean idle() {
+        if (this.primary != null) return false;
+        return this.secondary == null && this.queue.isEmpty();
     }
 
     //endregion
 
     //region Mining requests
-
-    /**
-     * Rebreaks a known block before the world update arrives.
-     *
-     * @param pos block position to rebreak
-     * @param state expected block state
-     * @param side block face used by the packet
-     * @return true when the rebreak packet was sent
-     */
-    public boolean rebreak(BlockPos pos, BlockState state, Direction side) {
-        if (!this.remine.get() || !Client.ready() ||
-            pos == null || state == null || side == null ||
-            !Client.interaction() || Player.consuming() ||
-            !this.breakable(pos, state)) return false;
-
-        int slot = this.best(state, pos);
-
-        this.select(slot);
-        this.packet(Action.STOP_DESTROY_BLOCK, pos, side);
-
-        this.stopped = System.currentTimeMillis();
-        return true;
-    }
 
     /**
      * Checks whether a block should use vanilla mining.
@@ -359,19 +303,17 @@ public class MiningTweaks extends Module {
      * @return true when vanilla mining should handle the block
      */
     public boolean bypass(BlockPos pos) {
+        int vanilla = this.vanilla.get();
         if (!Client.ready() || pos == null ||
-            this.vanilla.get() <= 0 || this.tracked(pos)) {
+            vanilla <= 0 || this.tracked(pos)) {
             return false;
         }
 
         BlockState state = this.mc.world.getBlockState(pos);
         if (!this.breakable(pos, state)) return false;
 
-        float delta = state.calcBlockBreakingDelta(
-            this.mc.player, this.mc.world, pos
-        );
-
-        return delta >= 1.0F / this.vanilla.get();
+        float delta = this.delta(state, pos);
+        return delta >= 1.0F / vanilla;
     }
 
     /**
@@ -387,40 +329,27 @@ public class MiningTweaks extends Module {
             return false;
         }
 
+        if (this.world != this.mc.world) this.reset();
         if (this.tracked(pos)) return true;
 
         BlockState state = this.mc.world.getBlockState(pos);
         if (!this.breakable(pos, state)) return false;
 
-        this.queue.addLast(new Request(pos, side, 0));
-
+        this.queue.addLast(new Request(pos, side, 0, 0));
         this.fill();
         return true;
     }
 
     /**
-     * Freezes mining progress while consuming an item.
-     */
-    private void pause() {
-        long now = System.currentTimeMillis();
-        this.pause(this.primary, now);
-        this.pause(this.secondary, now);
-    }
-
-    /**
-     * Excludes paused time from a mining target.
+     * Checks whether a block is active or queued.
      *
-     * @param target target to pause
-     * @param now current time in milliseconds
+     * @param pos block position to check
+     * @return true when the block is already tracked
      */
-    private void pause(Target target, long now) {
-        if (target == null || target.arming ||
-            target.finished || target.updated <= 0) {
-            return;
-        }
-
-        target.started += Math.max(0, now - target.updated);
-        target.updated = now;
+    public boolean tracked(BlockPos pos) {
+        return this.primary != null && this.primary.pos.equals(pos)
+            || this.secondary != null && this.secondary.pos.equals(pos)
+            || this.queue.stream().anyMatch(req -> req.pos.equals(pos));
     }
 
     //endregion
@@ -428,40 +357,12 @@ public class MiningTweaks extends Module {
     //region Queue management
 
     /**
-     * Moves ready retry requests back into the active queue.
-     */
-    private void promote() {
-        if (this.waiting.isEmpty()) return;
-
-        long now = System.currentTimeMillis();
-        Iterator<Retry> iterator = this.waiting.iterator();
-
-        while (iterator.hasNext()) {
-            Retry retry = iterator.next();
-            if (now < retry.ready) continue;
-
-            BlockState state = this.mc.world.getBlockState(retry.request.pos);
-            iterator.remove();
-
-            if (this.breakable(retry.request.pos, state)) {
-                this.queue.addFirst(retry.request);
-            }
-        }
-    }
-
-    /**
-     * Removes queued and waiting requests that can no longer be mined.
+     * Removes requests that can no longer be mined.
      */
     private void clean() {
-        this.queue.removeIf(request -> {
-            BlockState state = this.mc.world.getBlockState(request.pos);
-            return !this.breakable(request.pos, state);
-        });
-
-        this.waiting.removeIf(retry -> {
-            BlockState state = this.mc.world.getBlockState(retry.request.pos);
-            return !this.breakable(retry.request.pos, state);
-        });
+        this.queue.removeIf(request -> !this.breakable(
+            request.pos, this.mc.world.getBlockState(request.pos)
+        ));
     }
 
     /**
@@ -469,23 +370,35 @@ public class MiningTweaks extends Module {
      */
     private void fill() {
         if (this.queue.isEmpty()) return;
+        if (this.primary == null) this.open();
 
-        if (this.primary == null) {
-            if (!this.startable()) return;
-
-            Target target = this.next();
-            if (target != null) this.begin(target);
+        if (!this.queue.isEmpty() && this.parkable()) {
+            this.overlap();
         }
+    }
 
-        if (this.primary == null || this.secondary != null ||
-            this.queue.isEmpty() || !this.parkable()) {
-            return;
-        }
+    /**
+     * Starts the next available primary target.
+     */
+    private void open() {
+        if (this.secondary != null && this.decoy(
+            this.secondary.slot) == null) return;
+
+        Target target = this.next();
+        if (target != null) this.begin(target);
+    }
+
+    /**
+     * Starts another target when double break is available.
+     */
+    private void overlap() {
+        BlockPos pos = this.decoy(this.primary.slot);
+        if (pos == null) return;
 
         Target target = this.next();
         if (target == null) return;
 
-        this.park();
+        this.park(pos);
         this.begin(target);
     }
 
@@ -495,49 +408,39 @@ public class MiningTweaks extends Module {
      * @return next mining target, or null when none is available
      */
     private Target next() {
-        while (!this.queue.isEmpty()) {
-            Request request = this.queue.removeFirst();
+        Iterator<Request> iterator = this.queue.iterator();
+        long now = System.currentTimeMillis();
 
+        while (iterator.hasNext()) {
+            Request request = iterator.next();
+            if (now < request.ready) continue;
+
+            iterator.remove();
             BlockState state = this.mc.world.getBlockState(request.pos);
             if (!this.breakable(request.pos, state)) continue;
 
             Direction side = this.face(request.pos, request.side);
             return new Target(request, state, side);
         }
+
         return null;
     }
 
     /**
      * Parks the primary target while preserving mining progress.
+     *
+     * @param pos active decoy position
      */
-    private void park() {
+    private void park(BlockPos pos) {
         Target target = this.primary;
 
-        this.advance(target);
-        this.action(target, Action.STOP_DESTROY_BLOCK, target.pos);
+        this.select(target.slot);
+        this.divert(pos);
+        this.packet(Action.STOP_DESTROY_BLOCK, target.pos, target.side);
 
+        target.limit = standard;
         this.secondary = target;
         this.primary = null;
-    }
-
-    /**
-     * Checks whether all mining operations have finished.
-     *
-     * @return true when no mining work remains
-     */
-    private boolean idle() {
-        return this.primary == null && this.secondary == null
-            && this.queue.isEmpty() && this.waiting.isEmpty();
-    }
-
-    /**
-     * Checks whether another primary target may begin.
-     *
-     * @return true when the delay has elapsed or fast mode is active
-     */
-    private boolean startable() {
-        long timer = System.currentTimeMillis();
-        return this.fast || timer - this.stopped > restart;
     }
 
     /**
@@ -549,31 +452,14 @@ public class MiningTweaks extends Module {
         return this.secondary == null
             && System.currentTimeMillis() >= this.ready
             && this.primary != null && !this.primary.arming
-            && !this.primary.finished && !this.primary.instant
-            && this.progress(this.primary) < 1.0;
+            && !this.primary.finished()
+            && this.primary.updated == this.tick
+            && this.primary.work < standard;
     }
 
     //endregion
 
     //region Mining control
-
-    /**
-     * Rebreaks the last confirmed block after replacement.
-     *
-     * @return true when an instant rebreak packet was sent
-     */
-    private boolean remine() {
-        if (!this.remine.get() || this.last == null ||
-            this.primary != null || this.secondary != null) {
-            return false;
-        }
-
-        BlockState state = this.mc.world.getBlockState(this.last.pos);
-        if (!this.breakable(this.last.pos, state)) return false;
-
-        Direction side = this.face(this.last.pos, this.last.side);
-        return this.rebreak(this.last.pos, state, side);
-    }
 
     /**
      * Prepares a target and selects its best tool.
@@ -591,41 +477,11 @@ public class MiningTweaks extends Module {
 
         if (selected != target.slot) {
             target.arming = true;
-            target.arm = this.tick + this.arming.get();
+            target.ready = this.tick + this.arming.get();
             return;
         }
 
         this.start(target);
-    }
-
-    /**
-     * Initializes mining progress by sending destroy packets.
-     *
-     * @param target target to start
-     */
-    private void start(Target target) {
-        long timer = System.currentTimeMillis();
-
-        target.arming = false;
-        target.started = timer;
-        target.updated = timer;
-
-        target.delta = this.delta(target);
-        target.work = Math.max(0.0, target.delta);
-        target.instant = target.delta >= 1.0F;
-
-        this.packet(Action.START_DESTROY_BLOCK,
-            target.pos, target.side
-        );
-
-        if (!target.instant) {
-            this.packet(Action.START_DESTROY_BLOCK,
-                this.fake(target.pos), target.side
-            );
-        }
-
-        this.mc.player.swingHand(Hand.MAIN_HAND);
-        if (target.instant) this.finish(target);
     }
 
     /**
@@ -634,32 +490,42 @@ public class MiningTweaks extends Module {
      * @param target target to update
      */
     private void update(Target target) {
-        if (target == null) return;
-
+        if (target == null || !this.valid(target)) return;
         long timer = System.currentTimeMillis() - target.finish;
-        BlockState state = this.mc.world.getBlockState(target.pos);
-
-        if (state.isAir()) {
-            this.confirm(target);
-            return;
-        }
-
-        if (!this.reachable(target.pos) || !state.equals(target.state)) {
-            this.fail(target);
-            return;
-        }
 
         if (target.arming) {
             this.arm(target);
-        } else if (!target.finished) {
+        } else if (!target.finished()) {
             this.work(target);
         } else if (timer >= this.timeout.get() * 50L) {
-            this.verify(target);
+            this.fail(target);
         }
     }
 
     /**
-     * Waits until the mining tool is ready before starting a target.
+     * Validates an active mining target.
+     *
+     * @param target target to validate
+     * @return true when mining can continue
+     */
+    private boolean valid(Target target) {
+        BlockState state = this.mc.world.getBlockState(target.pos);
+
+        if (state.isAir()) {
+            this.remove(target, true);
+            return false;
+        }
+
+        if (!this.reachable(target.pos) || !state.equals(target.state)) {
+            this.fail(target);
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Waits until the tool is ready before starting a target.
      *
      * @param target target waiting to start
      */
@@ -671,74 +537,54 @@ public class MiningTweaks extends Module {
             target.slot = slot;
             this.select(slot);
 
-            target.arm = this.tick + this.arming.get();
+            target.ready = this.tick + this.arming.get();
             return;
         }
 
-        if (this.tick >= target.arm) this.start(target);
+        if (this.tick >= target.ready) this.start(target);
     }
 
     /**
-     * Updates mining progress and handles idle or finished targets.
+     * Initializes mining progress by sending destroy packets.
+     *
+     * @param target target to start
+     */
+    private void start(Target target) {
+        target.delta = Math.max(0.0F, this.delta(target));
+        target.work = target.delta;
+        target.arming = false;
+
+        boolean instant = target.delta >= 1.0F;
+        BlockPos pos = instant ? null : this.decoy(target.slot);
+
+        target.limit = pos != null ? threshold : standard;
+
+        this.packet(Action.START_DESTROY_BLOCK, target.pos, target.side);
+        if (pos != null) this.divert(pos);
+
+        this.mc.player.swingHand(Hand.MAIN_HAND);
+        if (instant) target.finish = System.currentTimeMillis();
+    }
+
+    /**
+     * Advances mining progress using the highest observed delta.
      *
      * @param target active mining target
      */
     private void work(Target target) {
-        long timer = System.currentTimeMillis();
+        float delta = this.delta(target);
 
-        int slot = this.best(target.state, target.pos);
-        if (slot != target.slot) target.slot = slot;
+        target.delta = Math.max(target.delta, delta);
+        target.work += target.delta;
+        target.updated = this.tick;
 
-        this.advance(target);
-        double progress = this.progress(target);
+        BlockPos pos = target == this.primary
+            ? this.decoy(target.slot) : null;
 
-        if (!target.burst && timer - target.started >= pause &&
-            this.expected(target) >= pause && progress < 1.0) {
-            this.burst(target);
-        }
+        target.limit = pos != null ? threshold : standard;
+        if (target.work < this.limit(target)) return;
 
-        if (progress >= 1.0) this.finish(target);
-    }
-
-    /**
-     * Accumulates mining work since the target's previous update.
-     *
-     * @param target target receiving accumulated work
-     */
-    private void advance(Target target) {
-        long timer = System.currentTimeMillis();
-        long elapsed = Math.max(0, timer - target.updated);
-
-        target.delta = this.delta(target);
-
-        if (elapsed > 0 && target.delta > 0.0F) {
-            target.work += target.delta * elapsed / 50.0;
-        }
-
-        target.updated = timer;
-    }
-
-    /**
-     * Sends repeated mining packets to recover stalled progress.
-     *
-     * @param target stalled target
-     */
-    private void burst(Target target) {
-        this.advance(target);
-
-        target.side = this.face(target.pos, target.side);
-        target.slot = this.best(target.state, target.pos);
-
-        this.select(target.slot);
-
-        BlockPos pos = this.fake(target.pos);
-        for (int idx = 0; idx < bursts; idx++) {
-            this.packet(Action.START_DESTROY_BLOCK,
-                pos, target.side
-            );
-        }
-
-        target.burst = true;
+        this.finish(target, pos);
     }
 
     //endregion
@@ -746,86 +592,76 @@ public class MiningTweaks extends Module {
     //region Target lifecycle
 
     /**
-     * Marks a target finished and sends its stop action when required.
+     * Marks a target finished and sends its stop action.
      *
      * @param target target to finish
+     * @param pos active decoy position, if available
      */
-    private void finish(Target target) {
-        if (target.finished) return;
+    private void finish(Target target, BlockPos pos) {
+        target.finish = System.currentTimeMillis();
+        if (target != this.primary) return;
 
-        long timer = System.currentTimeMillis();
-        this.advance(target);
+        this.select(target.slot);
 
-        target.finished = true;
-        target.finish = timer;
+        if (pos == null) pos = this.decoy(target.slot);
+        if (pos != null) this.divert(pos);
 
-        this.fast = target.burst || target.instant;
-        this.stopped = timer;
-
-        if (target == this.primary && !target.instant) {
-            this.action(target, Action.STOP_DESTROY_BLOCK, target.pos);
-        }
+        this.packet(Action.STOP_DESTROY_BLOCK, target.pos, target.side);
     }
 
     /**
-     * Checks whether a finished target was successfully broken.
-     *
-     * @param target target to validate
-     */
-    private void verify(Target target) {
-        if (this.mc.world.getBlockState(target.pos).isAir()) {
-            this.confirm(target);
-        } else {
-            this.fail(target);
-        }
-    }
-
-    /**
-     * Records a successful target for instant remine and removes it.
-     *
-     * @param target confirmed target
-     */
-    private void confirm(Target target) {
-        Direction side = this.face(target.pos, target.side);
-        this.last = new Request(target.pos, side, 0);
-        this.remove(target, true);
-    }
-
-    /**
-     * Handles a failed target and schedules a retry when allowed.
+     * Handles a failed target and schedules a retry.
      *
      * @param target failed target
      */
     private void fail(Target target) {
         BlockState state = this.mc.world.getBlockState(target.pos);
 
-        boolean reachable = this.reachable(target.pos);
-        boolean identical = state.equals(target.state);
-
-        Direction side = this.face(target.pos, target.side);
-        target.side = side;
-
-        this.action(target, Action.ABORT_DESTROY_BLOCK, target.pos);
+        this.cancel(target);
         this.remove(target, false);
 
-        if (!reachable || !identical ||
+        if (!this.reachable(target.pos) ||
+            !state.equals(target.state) ||
             target.retry >= this.retries.get()) {
             return;
         }
 
-        long timer = System.currentTimeMillis();
-        timer += this.cooldown.get() * 50L;
+        long ready = System.currentTimeMillis();
+        ready += this.cooldown.get() * 50L;
 
-        this.waiting.addLast(new Retry(new Request(
-            target.pos, side, target.retry + 1), timer)
-        );
+        this.queue.addFirst(new Request(target.pos,
+            target.side, target.retry + 1, ready
+        ));
     }
 
     /**
-     * Removes an active target and updates secondary readiness.
+     * Aborts an unfinished target by cancelling it.
+     *
+     * @param target target to abort
+     */
+    private void abort(Target target) {
+        if (target != null && !target.finished()) {
+            this.cancel(target);
+        }
+    }
+
+    /**
+     * Cancels a started mining attempt immediately.
+     *
+     * @param target target to cancel
+     */
+    private void cancel(Target target) {
+        if (target.arming) return;
+
+        this.select(target.slot);
+        this.packet(Action.ABORT_DESTROY_BLOCK, target.pos, target.side);
+    }
+
+    /**
+     * Removes an active target and updates secondary one.
      *
      * @param target target to remove
-     * @param confirmed whether the target was successfully broken
+     * @param confirmed whether the target was broken
      */
     private void remove(Target target, boolean confirmed) {
         if (target == this.primary) {
@@ -844,47 +680,7 @@ public class MiningTweaks extends Module {
     //region Progress calculation
 
     /**
-     * Calculates normalized mining progress for a target.
-     *
-     * @param target target to evaluate
-     * @return progress between zero and one
-     */
-    private double progress(Target target) {
-        if (target.finished) return 1.0;
-
-        double limit = this.limit(target);
-        if (limit <= 0.0) return 1.0;
-
-        return Math.min(1.0, target.work / limit);
-    }
-
-    /**
-     * Estimates remaining mining time from the current breaking delta.
-     *
-     * @param target target to evaluate
-     * @return expected remaining time in milliseconds
-     */
-    private long expected(Target target) {
-        if (target.delta <= 0.0F) return Long.MAX_VALUE;
-
-        double limit = this.limit(target);
-        double ratio = limit / target.delta - 1.0;
-
-        return (long) Math.max(0.0, ratio * 50.0);
-    }
-
-    /**
-     * Returns the work limit required to finish a target.
-     *
-     * @param target target to evaluate
-     * @return primary threshold or full secondary limit
-     */
-    private double limit(Target target) {
-        return target == this.primary ? threshold : 1.0;
-    }
-
-    /**
-     * Calculates block breaking delta using the selected tool.
+     * Calculates block breaking delta using the tool.
      *
      * @param target target to evaluate
      * @return block breaking delta per tick
@@ -894,34 +690,51 @@ public class MiningTweaks extends Module {
         Hotbar.set(target.slot);
 
         try {
-            return target.state.calcBlockBreakingDelta(
-                this.mc.player, this.mc.world, target.pos
-            );
+            return this.delta(target.state, target.pos);
         } finally {
             Hotbar.set(selected);
         }
     }
 
     /**
+     * Calculates breaking speed using the selected item.
+     *
+     * @param state block state
+     * @param pos block position
+     * @return block breaking delta per tick
+     */
+    private float delta(BlockState state, BlockPos pos) {
+        return state.calcBlockBreakingDelta(
+            this.mc.player, this.mc.world, pos
+        );
+    }
+
+    /**
+     * Returns the work limit including the tick margin.
+     *
+     * @param target target to evaluate
+     * @return adjusted mining threshold
+     */
+    private double limit(Target target) {
+        return target.limit + target.delta * 1.0F; // 1 tick
+    }
+
+    /**
      * Calculates smooth mining progress between client ticks.
      *
      * @param target target being rendered
-     * @return interpolated progress between zero and one
+     * @param tick partial tick progress
+     * @return interpolated mining progress
      */
-    private double visual(Target target) {
-        if (target.finished) return 1.0;
-
-        double limit = this.limit(target);
-        if (limit <= 0.0) return 1.0;
+    private double visual(Target target, float tick) {
+        if (target.finished()) return 1.0;
 
         double work = target.work;
-
-        if (!target.arming && target.updated > 0 && target.delta > 0.0F) {
-            long elapsed = System.currentTimeMillis() - target.updated;
-            work += target.delta * Math.max(0, elapsed) / 50.0;
+        if (!target.arming && !Player.consuming()) {
+            work += target.delta * tick;
         }
 
-        return Math.min(1.0, work / limit);
+        return Math.min(1.0, work / this.limit(target));
     }
 
     /**
@@ -935,30 +748,18 @@ public class MiningTweaks extends Module {
     private void box(Render3DEvent event, Target target,
         SettingColor side, SettingColor line) {
 
-        double inset = (1.0 - this.visual(target)) / 2.0;
-        Box box = new Box(target.pos).contract(inset, inset, inset);
+        double time = this.visual(target, event.tickDelta);
+        double inset = (1.0 - time) / 2.0;
+
+        Box box = new Box(target.pos);
+        box = box.contract(inset, inset, inset);
 
         Render.box(event, box, side, line, this.shape.get());
     }
 
     //endregion
 
-    //region Tool and packet handling
-
-    /**
-     * Refreshes target data and sends a mining action packet.
-     *
-     * @param target target associated with the action
-     * @param action mining action to send
-     * @param pos packet block position
-     */
-    private void action(Target target, Action action, BlockPos pos) {
-        target.side = this.face(target.pos, target.side);
-        target.slot = this.best(target.state, target.pos);
-
-        this.select(target.slot);
-        this.packet(action, pos, target.side);
-    }
+    //region Tool handling
 
     /**
      * Finds the fastest suitable hotbar tool for a block.
@@ -968,8 +769,8 @@ public class MiningTweaks extends Module {
      * @return best hotbar slot
      */
     private int best(BlockState state, BlockPos pos) {
-        int selected = Hotbar.selected();
         boolean required = state.isToolRequired();
+        int selected = Hotbar.selected();
 
         try {
             Tool result = IntStream.range(0, 9)
@@ -997,13 +798,10 @@ public class MiningTweaks extends Module {
         Hotbar.set(slot);
 
         ItemStack stack = Hotbar.stack(slot);
-        boolean suitable = stack.isSuitableFor(state);
+        boolean good = stack.isSuitableFor(state);
+        float speed = this.delta(state, pos);
 
-        float speed = state.calcBlockBreakingDelta(
-            this.mc.player, this.mc.world, pos
-        );
-
-        return new Tool(slot, suitable, speed);
+        return new Tool(slot, good, speed);
     }
 
     /**
@@ -1015,10 +813,11 @@ public class MiningTweaks extends Module {
      * @return preferred tool
      */
     private Tool better(Tool best, Tool tool, boolean required) {
-        if (required && tool.suitable != best.suitable) {
-            return tool.suitable ? tool : best;
+        if (!required || tool.suitable == best.suitable) {
+            return tool.speed > best.speed ? tool : best;
         }
-        return tool.speed > best.speed ? tool : best;
+
+        return tool.suitable ? tool : best;
     }
 
     /**
@@ -1041,7 +840,7 @@ public class MiningTweaks extends Module {
      * Returns to the original hotbar slot after mining.
      */
     private void restore() {
-        if (this.slot == -1 || !this.idle()) return;
+        if (this.slot == -1) return;
 
         if (this.swapback.get() && Client.ready()) {
             Hotbar.select(this.slot);
@@ -1049,6 +848,10 @@ public class MiningTweaks extends Module {
 
         this.slot = -1;
     }
+
+    //endregion
+
+    //region Packet handling
 
     /**
      * Sends a sequenced player action packet.
@@ -1059,117 +862,245 @@ public class MiningTweaks extends Module {
      */
     private void packet(Action action, BlockPos pos, Direction side) {
         if (Client.ready() && Client.interaction()) {
-            Packets.action(action, pos, side);
+            Packets.action(action, pos, this.face(pos, side));
         }
     }
 
     /**
-     * Creates the fake position used by burst packets.
+     * Sends a start action for the cached decoy.
      *
-     * @param pos source block position
-     * @return fake position with the configured height
+     * @param pos decoy position
      */
-    private BlockPos fake(BlockPos pos) {
-        return new BlockPos(pos.getX(), height, pos.getZ());
+    private void divert(BlockPos pos) {
+        this.packet(Action.START_DESTROY_BLOCK, pos, Direction.DOWN);
+    }
+
+    /**
+     * Finds a block face exposed to the player's eyes.
+     *
+     * @param pos block position
+     * @param side preferred block face
+     * @return selected block face
+     */
+    private Direction face(BlockPos pos, Direction side) {
+        Vec3d eye = this.mc.player.getEyePos();
+        if (side == null) side = Direction.UP;
+
+        if (new Box(pos).contains(eye) ||
+            this.visible(pos, side, eye)) {
+            return side;
+        }
+
+        return Arrays.stream(Direction.values())
+            .filter(face -> this.visible(pos, face, eye))
+            .findFirst().orElse(side);
+    }
+
+    /**
+     * Checks whether the eyes are outside a block face.
+     *
+     * @param pos block position
+     * @param side block face
+     * @param eye player eye position
+     * @return true when the face is exposed to the player
+     */
+    private boolean visible(BlockPos pos, Direction side, Vec3d eye) {
+        return switch (side) {
+            case UP -> eye.y >= pos.getY() + 1.0;
+            case DOWN -> eye.y <= pos.getY();
+            case EAST -> eye.x >= pos.getX() + 1.0;
+            case WEST -> eye.x <= pos.getX();
+            case SOUTH -> eye.z >= pos.getZ() + 1.0;
+            case NORTH -> eye.z <= pos.getZ();
+        };
     }
 
     //endregion
 
-    //region Block targeting
+    //region Decoy selection
 
     /**
-     * Finds the nearest visible face of a block.
-     *
-     * @param pos block position
-     * @param fallback fallback face when no visible face is found
-     * @return selected block face
+     * Checks the cached decoy and refreshes it when needed.
      */
-    private Direction face(BlockPos pos, Direction fallback) {
-        Vec3d eye = this.mc.player.getEyePos();
-        Direction side = this.visible(pos, eye);
-        return side != null ? side : this.nearest(pos, eye, fallback);
+    private void refresh() {
+        boolean wait = this.tick < this.scan;
+        if (wait && this.decoy == null) return;
+
+        int slot = Hotbar.selected();
+        if (this.primary != null) {
+            slot = this.primary.slot;
+        } else if (this.secondary != null) {
+            slot = this.secondary.slot;
+        }
+
+        this.decoy(slot);
     }
 
     /**
-     * Finds the nearest face visible from the player's eyes.
+     * Returns a suitable decoy, searching only when needed.
      *
-     * @param pos block position
-     * @param eye player eye position
-     * @return nearest visible face, or null when none is visible
+     * @param slot mining tool slot
+     * @return decoy position, or null when unavailable
      */
-    private Direction visible(BlockPos pos, Vec3d eye) {
-        Direction best = null;
-        double distance = Double.POSITIVE_INFINITY;
+    private BlockPos decoy(int slot) {
+        BlockPos origin = this.mc.player.getBlockPos();
+        int selected = Hotbar.selected();
 
-        for (Direction side : Direction.values()) {
-            Vec3d point = this.point(pos, side);
-
-            BlockHitResult hit = this.mc.world.raycast(
-                new RaycastContext(eye, point,
-                    RaycastContext.ShapeType.COLLIDER,
-                    RaycastContext.FluidHandling.NONE,
-                    this.mc.player
-                )
-            );
-
-            if (hit.getType() != HitResult.Type.BLOCK ||
-                !hit.getBlockPos().equals(pos)) {
-                continue;
+        try {
+            if (this.cached(origin, slot)) {
+                this.scan = this.tick;
+                return this.decoy;
             }
 
-            double value = eye.squaredDistanceTo(point);
-            if (value >= distance) continue;
+            if (this.tick < this.scan || this.decoy !=
+                null && !this.mc.player.isOnGround()) {
+                return null;
+            }
 
-            distance = value;
-            best = hit.getSide();
+            BlockPos pos = this.search(origin, slot);
+            if (pos != null) {
+                this.scan = this.tick;
+                this.decoy = pos;
+            } else {
+                this.scan = this.tick + interval;
+            }
+
+            return pos;
+        } finally {
+            Hotbar.set(selected);
         }
-
-        return best;
     }
 
     /**
-     * Finds the nearest block face without visibility checks.
+     * Validates the cached decoy and its mining tools.
      *
-     * @param pos block position
-     * @param eye player eye position
-     * @param fallback fallback face
-     * @return nearest block face
+     * @param origin player block position
+     * @param slot mining tool slot
+     * @return true when the cached decoy can be used
      */
-    private Direction nearest(BlockPos pos, Vec3d eye, Direction fallback) {
-        Direction best = fallback == null ? Direction.UP : fallback;
-        double distance = Double.POSITIVE_INFINITY;
+    private boolean cached(BlockPos origin, int slot) {
+        if (this.decoy == null) return false;
 
-        for (Direction side : Direction.values()) {
-            Vec3d point = this.point(pos, side);
-
-            double value = eye.squaredDistanceTo(point);
-            if (value >= distance) continue;
-
-            distance = value;
-            best = side;
+        BlockState state = this.state(this.decoy);
+        if (state == null) {
+            this.scan = this.tick;
+            this.decoy = null;
+            return false;
         }
 
-        return best;
+        double length = origin.getSquaredDistance(this.decoy);
+        if (length < limit * limit) return false;
+
+        return this.suitable(state, this.decoy, slot);
     }
 
     /**
-     * Calculates a point near the center of a block face.
+     * Searches nearby blocks for a suitable decoy.
      *
-     * @param pos block position
-     * @param side block face
-     * @return face point used for raycasting
+     * @param origin player block position
+     * @param slot mining tool slot
+     * @return decoy position, or null when unavailable
      */
-    private Vec3d point(BlockPos pos, Direction side) {
-        return new Vec3d(
-            pos.getX() + 0.5 + side.getOffsetX() * 0.49,
-            pos.getY() + 0.5 + side.getOffsetY() * 0.49,
-            pos.getZ() + 0.5 + side.getOffsetZ() * 0.49
-        );
+    private BlockPos search(BlockPos origin, int slot) {
+        BlockPos.Mutable pos = new BlockPos.Mutable();
+
+        for (int px = -haxis; px <= haxis; px++)
+        for (int py = -yaxis; py <= yaxis; py++)
+        for (int pz = -haxis; pz <= haxis; pz++) {
+
+            int length = px * px + py * py + pz * pz;
+            if (length < limit * limit) continue;
+
+            int nx = origin.getX() + px;
+            int ny = origin.getY() + py;
+            int nz = origin.getZ() + pz;
+            pos.set(nx, ny, nz);
+
+            BlockState state = this.state(pos);
+            if (state == null) continue;
+
+            if (this.suitable(state, pos, slot)) {
+                return pos.toImmutable();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Returns the state of a breakable decoy block.
+     *
+     * @param pos decoy position
+     * @return block state, or null when unavailable
+     */
+    private BlockState state(BlockPos pos) {
+        if (this.mc.world.isOutOfHeightLimit(pos)) return null;
+        int px = pos.getX() >> 4, pz = pos.getZ() >> 4;
+
+        ClientChunkManager manager = this.mc.world.getChunkManager();
+        WorldChunk chunk = manager.getWorldChunk(px, pz, false);
+        if (chunk == null) return null;
+
+        BlockState state = chunk.getBlockState(pos);
+        if (state.isAir() || state.getBlock() instanceof FluidBlock ||
+            state.getHardness(this.mc.world, pos) < 0.0F) return null;
+
+        return state;
+    }
+
+    /**
+     * Checks the decoy block and available tools.
+     *
+     * @param state known decoy block state
+     * @param pos decoy position
+     * @param slot mining tool slot
+     * @return true when the decoy can be used
+     */
+    private boolean suitable(BlockState state, BlockPos pos, int slot) {
+        Hotbar.set(slot);
+
+        float delta = this.delta(state, pos);
+        if (delta >= 1.0F) return false;
+
+        for (int index = 0; index < 9; index++) {
+            if (index == slot) continue;
+
+            if (!Hotbar.stack(index).isEmpty()) {
+                Hotbar.set(index);
+                delta = this.delta(state, pos);
+                if (delta >= 1.0F) return true;
+            }
+        }
+
+        return false;
     }
 
     //endregion
 
     //region Target validation
+
+    /**
+     * Checks whether a block can be mined by the player.
+     *
+     * @param pos block position
+     * @param state block state to check
+     * @return true when the block is within reach and can be mined
+     */
+    private boolean breakable(BlockPos pos, BlockState state) {
+        return this.reachable(pos) && !state.isAir()
+            && !(state.getBlock() instanceof FluidBlock)
+            && state.getHardness(this.mc.world, pos) >= 0.0F;
+    }
+
+    /**
+     * Checks whether a block is within normal mining reach.
+     *
+     * @param pos block position to check
+     * @return true when the block is within reach
+     */
+    private boolean reachable(BlockPos pos) {
+        return this.reachable(pos, reach);
+    }
 
     /**
      * Checks whether a block is within a given mining reach.
@@ -1192,62 +1123,7 @@ public class MiningTweaks extends Module {
         double dz = Math.max(pos.getZ(), pz) - eye.z;
 
         double length = dx * dx + dy * dy + dz * dz;
-        return length <= reach * reach;
-    }
-
-    /**
-     * Checks whether a block is within normal mining reach.
-     *
-     * @param pos block position to check
-     * @return true when the block is within reach
-     */
-    private boolean reachable(BlockPos pos) {
-        return this.reachable(pos, reach);
-    }
-
-    /**
-     * Checks whether a block can be mined by the player.
-     *
-     * @param pos block position
-     * @param state block state to check
-     * @return true when the block is within reach and can be mined
-     */
-    private boolean breakable(BlockPos pos, BlockState state) {
-        return this.reachable(pos) && !state.isAir()
-            && !(state.getBlock() instanceof FluidBlock)
-            && state.getHardness(this.mc.world, pos) >= 0.0F;
-    }
-
-    /**
-     * Checks whether a block is active or waiting for retry.
-     *
-     * @param pos block position to check
-     * @return true when the block is already tracked
-     */
-    private boolean tracked(BlockPos pos) {
-        if (this.primary != null &&
-            this.primary.pos.equals(pos)) {
-            return true;
-        }
-
-        if (this.secondary != null &&
-            this.secondary.pos.equals(pos)) {
-            return true;
-        }
-
-        for (Request request : this.queue) {
-            if (request.pos.equals(pos)) {
-                return true;
-            }
-        }
-
-        for (Retry retry : this.waiting) {
-            if (retry.request.pos.equals(pos)) {
-                return true;
-            }
-        }
-
-        return false;
+        return reach >= 0.0 && length <= reach * reach;
     }
 
     //endregion
@@ -1269,20 +1145,13 @@ public class MiningTweaks extends Module {
      * @param pos block position
      * @param side preferred block face
      * @param retry retry count
+     * @param ready earliest time to begin mining
      */
-    private record Request(BlockPos pos, Direction side, int retry) {
+    private record Request(BlockPos pos, Direction side, int retry, long ready) {
         private Request {
             pos = pos.toImmutable();
         }
     }
-
-    /**
-     * Represents a mining request waiting for another attempt.
-     *
-     * @param request queued mining request
-     * @param ready time when another attempt may begin
-     */
-    private record Retry(Request request, long ready) {}
 
     /**
      * Tracks the state of an active mining target.
@@ -1293,21 +1162,15 @@ public class MiningTweaks extends Module {
         private final int retry;
 
         private Direction side;
-
-        private long started;
-        private long updated;
+        private boolean arming;
 
         private float delta;
         private double work;
+        private double limit = standard;
 
-        private int slot;
-        private int arm;
-        private long finish;
-
-        private boolean arming;
-        private boolean burst;
-        private boolean instant;
-        private boolean finished;
+        private int slot, ready;
+        private int updated = -1;
+        private long finish = -1;
 
         /**
          * Creates a mining target from a queued request.
@@ -1317,10 +1180,19 @@ public class MiningTweaks extends Module {
          * @param side selected block face
          */
         private Target(Request request, BlockState state, Direction side) {
+            this.retry = request.retry;
             this.pos = request.pos;
             this.state = state;
             this.side = side;
-            this.retry = request.retry;
+        }
+
+        /**
+         * Checks whether mining has finished.
+         *
+         * @return true when awaiting confirmation
+         */
+        private boolean finished() {
+            return this.finish >= 0;
         }
     }
 
