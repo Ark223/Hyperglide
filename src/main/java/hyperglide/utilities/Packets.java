@@ -9,12 +9,14 @@ import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket.Action;
 import net.minecraft.network.packet.c2s.play.PlayerInputC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.util.Hand;
 import net.minecraft.util.PlayerInput;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 
 /**
  * Centralizes client-to-server packet helpers used by modules.
@@ -154,7 +156,7 @@ public final class Packets {
     }
 
     /**
-     * Copies the current input while replacing jump and sprint states.
+     * Copies the current input while replacing other states.
      *
      * @param jump jump input
      * @param sprint sprint input
@@ -171,7 +173,7 @@ public final class Packets {
     }
 
     /**
-     * Copies the current input while replacing jump and sprint states.
+     * Copies the current input while replacing other states.
      *
      * @param movement whether to preserve directional movement
      * @param jump jump input
@@ -219,6 +221,35 @@ public final class Packets {
             input.forward(), input.backward(),
             input.left(), input.right(),
             input.jump(), sneak, input.sprint()
+        );
+    }
+
+    /**
+     * Returns the position reported by a movement packet.
+     *
+     * @param packet movement packet
+     * @return reported position
+     */
+    public static Vec3d position(PlayerMoveC2SPacket packet) {
+        return new Vec3d(
+            packet.getX(client.player.getX()),
+            packet.getY(client.player.getY()),
+            packet.getZ(client.player.getZ())
+        );
+    }
+
+    /**
+     * Sends the rotation from a movement packet without position.
+     *
+     * @param packet source movement packet
+     */
+    public static void look(PlayerMoveC2SPacket packet) {
+        client.getNetworkHandler().sendPacket(
+            new PlayerMoveC2SPacket.LookAndOnGround(
+                packet.getYaw(client.player.getYaw()),
+                packet.getPitch(client.player.getPitch()),
+                packet.isOnGround(), packet.horizontalCollision()
+            )
         );
     }
 

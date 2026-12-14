@@ -45,6 +45,18 @@ public final class Player {
     }
 
     /**
+     * Calculates the pitch needed to face a direction.
+     *
+     * @param direction direction vector
+     * @return pitch in degrees
+     */
+    public static float pitch(Vec3d direction) {
+        return (float) -Math.toDegrees(Math.atan2(
+            direction.y, direction.horizontalLength()
+        ));
+    }
+
+    /**
      * Applies the requested velocity to the player.
      *
      * @param event player movement event

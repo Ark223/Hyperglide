@@ -1,6 +1,7 @@
 package hyperglide.mixin;
 
 import hyperglide.modules.BounceFly;
+import hyperglide.modules.ControlFly;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.LivingEntity;
@@ -34,5 +35,24 @@ public abstract class LivingEntityMixin {
         if (module != null && module.enabled()) {
             this.jumpingCooldown = 0;
         }
+    }
+
+    /**
+     * Applies flight control before the local player glides.
+     *
+     * @param info movement callback
+     */
+    @Inject(method = "travelGliding", at = @At("HEAD"), cancellable = true)
+    private void hyperglide$glide(CallbackInfo info) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client == null || (Object) this != client.player) {
+            return;
+        }
+
+        Modules modules = Modules.get();
+        if (modules == null) return;
+
+        ControlFly control = modules.get(ControlFly.class);
+        if (control != null && control.pause()) info.cancel();
     }
 }

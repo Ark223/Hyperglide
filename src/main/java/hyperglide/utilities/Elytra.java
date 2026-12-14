@@ -93,7 +93,7 @@ public final class Elytra {
     /**
      * Uses a firework with the current player rotation.
      *
-     * @return true when the firework packet was sent
+     * @return true when the use was accepted locally
      */
     public static boolean firework() {
         if (client.player == null) return false;
@@ -109,7 +109,7 @@ public final class Elytra {
      *
      * @param yaw interaction yaw
      * @param pitch interaction pitch
-     * @return true when the firework packet was sent
+     * @return true when the use was accepted or its packet was sent
      */
     public static boolean firework(float yaw, float pitch) {
         if (!Client.interaction() || !Inventory.ready()) {
@@ -130,8 +130,7 @@ public final class Elytra {
                     return false;
                 }
 
-                Packets.item(Hand.MAIN_HAND, yaw, pitch);
-                return true;
+                return use(Hand.MAIN_HAND, yaw, pitch);
             } finally {
                 if (selected != slot) Hotbar.select(selected);
             }
@@ -139,11 +138,32 @@ public final class Elytra {
 
         ItemStack stack = client.player.getOffHandStack();
         if (stack.isOf(Items.FIREWORK_ROCKET)) {
-            Packets.item(Hand.OFF_HAND, yaw, pitch);
-            return true;
+            return use(Hand.OFF_HAND, yaw, pitch);
         }
 
         return false;
+    }
+
+    /**
+     * Uses vanilla interaction while preserving angles.
+     *
+     * @param hand hand holding the firework
+     * @param yaw interaction yaw
+     * @param pitch interaction pitch
+     * @return true when the interaction was accepted
+     */
+    private static boolean use(Hand hand, float yaw, float pitch) {
+        float cyaw = client.player.getYaw();
+        float cpitch = client.player.getPitch();
+
+        if (cyaw == yaw && cpitch == pitch) {
+            return client.interactionManager.interactItem(
+                client.player, hand
+            ).isAccepted();
+        }
+
+        Packets.item(hand, yaw, pitch);
+        return true;
     }
 
     /**
