@@ -5,13 +5,12 @@ import hyperglide.utilities.Client;
 import hyperglide.utilities.Elytra;
 import hyperglide.utilities.Flight;
 import hyperglide.utilities.Hotbar;
+import hyperglide.utilities.Hover;
 import hyperglide.utilities.Player;
 import hyperglide.utilities.Takeoff;
-import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
-import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
@@ -20,7 +19,6 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.component.DataComponentTypes;
-import net.minecraft.entity.MovementType;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -29,18 +27,20 @@ import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
-import java.util.function.BooleanSupplier;
 
 public class ControlFly extends Module {
+    private static final int timeout = 4;
+
     private static final double epsilon = 1.0E-3;
     private static final double floor = -128.0;
-    private static final double ticks = 20.0;
 
-    private static final double gain = 0.3;
-    private static final double push = 0.05;
+    private static final double gain = 4.0;
+    private static final double damping = 16.0;
+    private static final double integral = 0.1;
+
+    private static final float angle = 8.0F;
+    private static final float ceiling = 8.0F;
     private static final double shift = 0.15;
-
-    private static final int timeout = 4;
 
     private final SettingGroup movement = this.settings.createGroup("Movement");
     private final SettingGroup automation = this.settings.createGroup("Automation");
@@ -52,21 +52,21 @@ public class ControlFly extends Module {
         .build()
     );
 
-    private final Setting<Double> speed = this.movement.add(new DoubleSetting.Builder()
-        .name("motion-speed")
-        .description("Controlled flight speed in blocks per second.")
-        .defaultValue(34.0)
-        .min(10.0)
-        .sliderMax(34.0)
+    private final Setting<Integer> ascent = this.movement.add(new IntSetting.Builder()
+        .name("ascent-angle")
+        .description("Climb angle when flying upward and horizontally.")
+        .defaultValue(45)
+        .min(0)
+        .sliderMax(90)
         .build()
     );
 
-    private final Setting<Double> penalty = this.movement.add(new DoubleSetting.Builder()
-        .name("ascent-penalty")
-        .description("Reduces motion speed while flying upward.")
-        .defaultValue(2.0)
-        .min(0.0)
-        .sliderMax(5.0)
+    private final Setting<Integer> descent = this.movement.add(new IntSetting.Builder()
+        .name("descent-angle")
+        .description("Descent angle when flying downward and horizontally.")
+        .defaultValue(45)
+        .min(0)
+        .sliderMax(90)
         .build()
     );
 
@@ -103,13 +103,16 @@ public class ControlFly extends Module {
         .build()
     );
 
-    private final Boost boost = new Boost();
     private final Flight flight = Flight.get();
     private final Takeoff input = new Takeoff();
+    private final Hover hover = new Hover(this::hovering);
+
+    private final Boost boost = new Boost();
     private final View view = new View();
 
     private int jump;
     private double height = floor;
+    private double total = 0.0;
 
     /**
      * Controls whether forward flight follows camera pitch.
@@ -121,25 +124,20 @@ public class ControlFly extends Module {
 
     public ControlFly() {
         super(Hyperglide.CATEGORY, "control-fly-",
-            "Provides controlled flight with automatic rocket boosting."
+            "Provides controlled flight with hovering and rocket boosts."
         );
     }
 
     /**
-     * Resets flight state and saves camera orientation.
+     * Resets flight state.
      */
     @Override
     public void onActivate() {
         this.reset();
-
-        if (this.mc.player != null) {
-            this.view.yaw = this.mc.player.getYaw();
-            this.view.pitch = this.mc.player.getPitch();
-        }
     }
 
     /**
-     * Restores camera orientation and resets flight state.
+     * Restores orientation and resets flight state.
      */
     @Override
     public void onDeactivate() {
@@ -156,10 +154,22 @@ public class ControlFly extends Module {
      */
     @EventHandler
     private void tick(TickEvent.Pre event) {
-        if (!Client.ready()) return;
+        if (!Client.ready()) {
+            this.reset();
+            return;
+        }
+
+        if (this.hover.corrected()) {
+            return;
+        }
 
         this.update();
-        this.input.pulse();
+
+        if (this.tweaks()) {
+            this.input.reset();
+        } else {
+            this.input.pulse();
+        }
 
         if (!this.mc.player.isGliding()) {
             this.prepare();
@@ -169,18 +179,13 @@ public class ControlFly extends Module {
     }
 
     /**
-     * Controls flight direction and limits horizontal speed.
+     * Matches player rotation to the camera while hovering.
      *
-     * @param event movement event
+     * @param event post-tick event
      */
     @EventHandler
-    private void move(PlayerMoveEvent event) {
-        if (!Client.ready() || this.halted() ||
-            event.type != MovementType.SELF ||
-            !this.mc.player.isGliding()) return;
-
-        Vec3d motion = this.motion(event.movement);
-        Player.velocity(event, motion);
+    private void post(TickEvent.Post event) {
+        if (this.hover.active()) this.pause();
     }
 
     /**
@@ -207,12 +212,31 @@ public class ControlFly extends Module {
     //region State management
 
     /**
+     * Checks whether Control Fly handles automatic takeoff.
+     *
+     * @return true when automatic takeoff is enabled
+     */
+    public boolean automatic() {
+        return this.isActive() && this.starter.get();
+    }
+
+    /**
+     * Returns the configured takeoff delay.
+     *
+     * @return jump hold ticks
+     */
+    public int delay() {
+        return this.timer.get();
+    }
+
+    /**
      * Checks whether automatic takeoff is in progress.
      *
      * @return true while takeoff input is active
      */
     public boolean deploying() {
-        return this.isActive() && this.input.active();
+        if (!this.isActive()) return false;
+        return this.input.active() && !this.tweaks();
     }
 
     /**
@@ -229,22 +253,22 @@ public class ControlFly extends Module {
      */
     private void reset() {
         this.clear();
+        this.hover.reset();
 
         this.jump = 0;
         this.height = floor;
-        this.input.reset();
+        this.total = 0.0;
 
+        this.input.reset();
         this.view.active = false;
-        this.view.yaw = 0.0F;
-        this.view.pitch = 0.0F;
     }
 
     /**
      * Clears active and pending rocket boosts.
      */
     private void clear() {
-        this.boost.expiry = 0;
         this.boost.endtime = 0;
+        this.boost.expiry = 0;
 
         this.boost.pending = false;
         this.boost.automatic = false;
@@ -253,16 +277,69 @@ public class ControlFly extends Module {
 
     //endregion
 
-    //region Flight control
+    //region Takeoff control
 
     /**
      * Resets the glide state while preparing for takeoff.
      */
     private void prepare() {
+        this.hover.release();
+
         this.height = floor;
+        this.total = 0.0;
+
+        this.clear();
         this.restore();
         this.takeoff();
     }
+
+    /**
+     * Starts takeoff after jump is held long enough.
+     */
+    private void takeoff() {
+        if (!this.starter.get() || this.tweaks()) {
+            this.jump = 0;
+            this.input.reset();
+            return;
+        }
+
+        if (this.input.active()) return;
+
+        if (!this.mc.options.jumpKey.isPressed() ||
+            !this.ready() || this.mc.player.isOnGround()) {
+            this.jump = 0;
+            return;
+        }
+
+        if (++this.jump >= this.timer.get()) {
+            this.input.start();
+        }
+    }
+
+    /**
+     * Prepares the elytra for automatic takeoff.
+     *
+     * @return true when flight is available
+     */
+    private boolean ready() {
+        if (this.flight.available()) return true;
+        if (!this.flight.spoof()) this.flight.normal();
+        return false;
+    }
+
+    /**
+     * Checks whether Elytra Tweaks handles takeoff.
+     *
+     * @return true when Elytra Tweaks is active
+     */
+    private boolean tweaks() {
+        ElytraTweaks module = Modules.get().get(ElytraTweaks.class);
+        return module != null && module.isActive();
+    }
+
+    //endregion
+
+    //region Flight control
 
     /**
      * Updates steering and boosts during an active glide.
@@ -272,135 +349,119 @@ public class ControlFly extends Module {
         this.input.reset();
 
         if (this.halted()) {
-            this.height = floor;
+            this.hover.release();
             return;
         }
 
-        Vec3d dir = this.direction();
-        this.view(dir);
-        this.control(dir);
-    }
+        this.view();
+        this.altitude();
 
-    /**
-     * Calculates flight movement and altitude correction.
-     *
-     * @param motion original movement
-     * @return adjusted movement
-     */
-    private Vec3d motion(Vec3d motion) {
-        double level = this.level(motion.y);
-
-        Vec3d direction = this.direction();
-        if (direction.lengthSquared() < epsilon) {
-            return new Vec3d(0.0, level, 0.0);
-        }
-
-        direction = direction.normalize();
-        return this.horizontal(motion, direction, level);
-    }
-
-    /**
-     * Limits horizontal speed and handles ceiling collisions.
-     *
-     * @param motion original movement
-     * @param direction normalized flight direction
-     * @param level corrected vertical movement
-     * @return adjusted movement
-     */
-    private Vec3d horizontal(Vec3d motion, Vec3d direction, double level) {
-        double penalty = this.penalty.get();
-        penalty *= Math.max(0.0, direction.y);
-
-        double extra = this.mc.player.verticalCollision
-            && !this.mc.player.isOnGround() ? push : 0.0;
-
-        double length = direction.horizontalLength();
-        if (length < epsilon) {
-            Vec3d zero = new Vec3d(0.0, level, 0.0);
-            if (extra <= 0.0) return zero;
-
-            direction = Vec3d.fromPolar(0.0F, this.yaw());
-            length = direction.horizontalLength();
-        }
-
-        double speed = this.speed.get() - penalty;
-        double dist = motion.horizontalLength() + extra;
-        double amount = Math.min(dist, speed / ticks);
-
-        double px = direction.x * amount / length;
-        double pz = direction.z * amount / length;
-        return new Vec3d(px, level, pz);
-    }
-
-    /**
-     * Holds the current altitude during horizontal flight.
-     *
-     * @param motion original vertical movement
-     * @return corrected vertical movement
-     */
-    private double level(double motion) {
-        double level = this.mc.player.getY();
-
-        if (this.mode.get() != Mode.Horizontal ||
-            this.mc.options.jumpKey.isPressed() ||
-            this.mc.options.sneakKey.isPressed()) {
-            this.height = floor;
-            return motion;
-        }
-
-        if (this.height == floor) this.height = level;
-        double correction = (this.height - level) * gain;
-        return MathHelper.clamp(correction, -shift, shift);
-    }
-
-    /**
-     * Steers the player and maintains rocket boosting.
-     *
-     * @param direction flight direction
-     */
-    private void control(Vec3d direction) {
-        boolean moving = direction.lengthSquared() >= epsilon;
-        Vec3d aim = moving ? direction.normalize() : Vec3d.ZERO;
-
-        float[] angles = this.rotation(aim, moving);
-        float yaw = angles[0], pitch = angles[1];
-
-        if (moving) {
-            this.mc.player.setYaw(yaw);
-            this.mc.player.setPitch(pitch);
+        if (this.state() == 0) {
+            if (!this.pause()) return;
+        } else {
+            this.hover.resume();
+            this.control(this.direction());
         }
 
         if (!this.busy() && this.stocked()) {
             this.await();
-            this.rocket(yaw, pitch);
+            this.rocket();
         }
     }
 
     /**
-     * Calculates flight rotation from movement direction.
+     * Steers the player according to movement input.
      *
-     * @param aim normalized flight direction
-     * @param moving whether movement input is active
-     * @return flight yaw and pitch
+     * @param direction flight direction
      */
-    private float[] rotation(Vec3d aim, boolean moving) {
-        float yaw = this.mc.player.getYaw();
-        float pitch = this.mc.player.getPitch();
-        if (!moving) return new float[] { yaw, pitch };
+    private void control(Vec3d direction) {
+        Vec3d vector = Vec3d.ZERO;
 
-        double length = aim.horizontalLength();
-        if (length >= epsilon) {
-            double angle = Math.atan2(aim.z, aim.x);
+        if (direction.lengthSquared() >= epsilon) {
+            vector = direction.normalize();
+        }
+
+        Player.rotate(this.heading(vector));
+        this.mc.player.setPitch(this.tilt(vector));
+    }
+
+    /**
+     * Calculates the camera relative flight yaw.
+     *
+     * @param dir flight direction
+     * @return flight yaw
+     */
+    private float heading(Vec3d dir) {
+        float yaw = this.yaw();
+
+        if (dir.horizontalLength() >= epsilon) {
+            double angle = Math.atan2(dir.z, dir.x);
             yaw = (float) (Math.toDegrees(angle) - 90.0);
         }
 
-        double angle = Math.atan2(aim.y, length);
-        pitch = (float) -Math.toDegrees(angle);
-        return new float[] { yaw, pitch };
+        float value = this.mc.player.getYaw();
+        return value + MathHelper.wrapDegrees(yaw - value);
     }
 
     /**
-     * Calculates movement relative to the camera.
+     * Calculates pitch and adjusts for ceiling collisions.
+     *
+     * @param vector normalized flight direction
+     * @return flight pitch
+     */
+    private float tilt(Vec3d vector) {
+        int state = this.state() & 48;
+        double length = vector.horizontalLength();
+
+        boolean vertical = state == 16 || state == 32;
+        boolean angled = vertical && length >= epsilon;
+
+        if (!angled && Math.abs(vector.y) < epsilon) {
+            return this.level();
+        }
+
+        float pitch = angled ? state == 16 ? -this.ascent.get()
+            : this.descent.get() : Player.pitch(vector);
+
+        if (state == 16 && this.mc.player.verticalCollision &&
+            !this.mc.player.isOnGround() && pitch < 0.0F) {
+            pitch = Math.min(0.0F, pitch + ceiling);
+        }
+
+        return pitch;
+    }
+
+    /**
+     * Updates the target altitude while moving vertically.
+     */
+    private void altitude() {
+        int state = this.state() & 48;
+        if (state == 16 || state == 32) {
+            this.height = floor;
+            this.total = 0.0;
+        } else if (this.height == floor) {
+            this.height = this.mc.player.getY();
+        }
+    }
+
+    /**
+     * Holds the selected altitude during horizontal flight.
+     *
+     * @return corrected flight pitch
+     */
+    private float level() {
+        double rate = this.mc.player.getVelocity().y;
+        double error = this.height - this.mc.player.getY();
+
+        double sum = MathHelper.clamp(this.total + error, -20.0, 20.0);
+        double pitch = 1.0 + error * gain - rate * damping + sum * integral;
+        if (Math.abs(pitch) <= angle || error * pitch < 0.0) this.total = sum;
+
+        return (float) MathHelper.clamp(-pitch, -angle, angle);
+    }
+
+    /**
+     * Calculates movement relative to the camera view.
      *
      * @return combined movement direction
      */
@@ -408,7 +469,8 @@ public class ControlFly extends Module {
         int state = this.state();
         float yaw = this.yaw();
 
-        boolean free = this.mode.get() == Mode.Directional;
+        Mode mode = this.mode.get();
+        boolean free = mode == Mode.Directional;
         float pitch = free ? this.pitch() : 0.0F;
 
         Vec3d dir = Vec3d.ZERO;
@@ -443,27 +505,58 @@ public class ControlFly extends Module {
         return state != 0 ? state : this.forward.get() ? 1 : 0;
     }
 
+    //endregion
+
+    //region Hover control
+
     /**
-     * Starts gliding after holding jump while airborne.
+     * Stops movement while the player is stationary.
+     *
+     * @return true while movement is paused
      */
-    private void takeoff() {
-        if (!this.starter.get() || !this.flight.available()) {
-            this.jump = 0;
-            this.input.reset();
-            return;
+    public boolean pause() {
+        boolean active = this.hover.active();
+        if (!this.hover.pause()) return false;
+
+        if (active) {
+            this.aim();
+        } else {
+            this.mc.player.setPitch(-90.0F);
         }
 
-        if (this.input.active()) return;
+        return true;
+    }
 
-        if (!this.mc.options.jumpKey.isPressed() ||
-            this.mc.player.isOnGround()) {
-            this.jump = 0;
-            return;
+    /**
+     * Restores the saved position before sending packets.
+     */
+    public void hold() {
+        if (this.hover.active() && this.hover.pause()) {
+            this.hover.hold();
         }
+    }
 
-        if (++this.jump >= this.timer.get()) {
-            this.input.start();
-        }
+    /**
+     * Checks whether Control Fly should hold its position.
+     *
+     * @return true when stationary flight is requested
+     */
+    private boolean hovering() {
+        if (!this.isActive()) return false;
+        return this.state() == 0 && !this.halted();
+    }
+
+    /**
+     * Checks whether another module is holding flight.
+     *
+     * @return true while movement is halted
+     */
+    private boolean halted() {
+        AutoPilot pilot = Modules.get().get(AutoPilot.class);
+        if (pilot != null && pilot.halted()) return true;
+
+        ElytraTweaks tweaks = Modules.get().get(ElytraTweaks.class);
+        return tweaks != null && tweaks.halted();
     }
 
     //endregion
@@ -476,7 +569,8 @@ public class ControlFly extends Module {
      * @param rocket player rocket entity
      */
     public void track(FireworkRocketEntity rocket) {
-        if (!Client.ready() || this.boost.rocket == rocket) {
+        if (!Client.ready() || !this.mc.player.isGliding() ||
+            !rocket.isAlive() || this.boost.rocket == rocket) {
             return;
         }
 
@@ -503,6 +597,11 @@ public class ControlFly extends Module {
             !this.boost.rocket.isAlive()) {
             this.boost.rocket = null;
         }
+
+        if (this.boost.rocket == null && !this.boost.pending &&
+            this.boost.endtime <= this.mc.player.age) {
+            this.boost.endtime = 0;
+        }
     }
 
     /**
@@ -521,22 +620,35 @@ public class ControlFly extends Module {
     private void duration(ItemStack stack) {
         var rockets = stack.get(DataComponentTypes.FIREWORKS);
 
-        int duration = rockets == null ? 1 : rockets.flightDuration();
-        double time = (duration + 1) * 500.0 - this.offset.get();
+        int duration = rockets != null ? rockets.flightDuration() : 1;
+        int ticks = (duration + 1) * 10 - this.offset.get() / 50;
 
-        int ticks = Math.max(1, (int) Math.ceil(time / 50.0));
-        this.boost.endtime = this.mc.player.age + ticks;
+        this.boost.endtime = this.mc.player.age + Math.max(1, ticks);
     }
 
     /**
-     * Checks whether a rocket boost is already underway.
+     * Checks whether the current boost window is still active.
      *
-     * @return true while a boost is ongoing
+     * @return true while the boost window is active
+     */
+    private boolean boosting() {
+        if (this.boost.endtime > this.mc.player.age) {
+            return true;
+        } else if (this.boost.rocket == null) {
+            return false;
+        }
+
+        boolean active = this.boost.rocket.isAlive();
+        return active && this.boost.endtime == 0;
+    }
+
+    /**
+     * Checks whether a rocket boost or launch request is active.
+     *
+     * @return true while a request or boost window is active
      */
     private boolean busy() {
-        return this.boost.pending || this.boost.rocket
-            != null && this.boost.rocket.isAlive()
-            || this.boost.endtime > this.mc.player.age;
+        return this.boost.pending || this.boosting();
     }
 
     //endregion
@@ -545,38 +657,54 @@ public class ControlFly extends Module {
 
     /**
      * Requests a firework using the current flight rotation.
-     *
-     * @param yaw flight yaw
-     * @param pitch flight pitch
      */
-    private void rocket(float yaw, float pitch) {
+    private void rocket() {
         if (!Client.ready() || !Client.interaction()) {
             this.cancel();
             return;
         }
 
-        BooleanSupplier action = () -> this.firework(yaw, pitch);
-        if (!this.flight.request(action)) this.cancel();
+        if (!this.flight.request(this::firework)) {
+            this.cancel();
+        }
     }
 
     /**
      * Launches a firework and records its boost duration.
      *
-     * @param yaw flight yaw
-     * @param pitch flight pitch
-     * @return true when the firework was launched
+     * @return true when the request completed
      */
-    private boolean firework(float yaw, float pitch) {
-        Item rocket = Items.FIREWORK_ROCKET;
+    private boolean firework() {
+        if (!this.isActive() || !Client.ready() ||
+            this.boosting() || this.state() == 0 &&
+            !this.hover.active() || this.halted() ||
+            !this.mc.player.isGliding()) {
+            this.cancel();
+            return true;
+        }
 
         ItemStack stack = this.stack();
-        if (!stack.isOf(rocket)) return false;
-        if (!this.send(yaw, pitch)) return false;
+        Item rocket = Items.FIREWORK_ROCKET;
 
+        if (!stack.isOf(rocket) || !this.send()) {
+            this.cancel();
+            return true;
+        }
+
+        this.await();
         this.duration(stack);
-        this.boost.expiry = this.mc.player.age + timeout;
-
         return true;
+    }
+
+    /**
+     * Sends a firework using the player's current rotation.
+     *
+     * @return true when the firework packet was sent
+     */
+    private boolean send() {
+        float yaw = this.mc.player.getYaw();
+        float pitch = this.mc.player.getPitch();
+        return this.send(yaw, pitch);
     }
 
     /**
@@ -603,33 +731,42 @@ public class ControlFly extends Module {
         this.boost.pending = false;
     }
 
+    /**
+     * Checks whether a firework rocket is available.
+     *
+     * @return true when a rocket can be used
+     */
+    private boolean stocked() {
+        return this.stack().isOf(Items.FIREWORK_ROCKET);
+    }
+
+    /**
+     * Finds an available firework rocket stack.
+     *
+     * @return available firework stack, or empty when unavailable
+     */
+    private ItemStack stack() {
+        Item rocket = Items.FIREWORK_ROCKET;
+
+        int slot = Hotbar.first(stack -> stack.isOf(rocket));
+        if (slot >= 0) return Hotbar.stack(slot);
+
+        ItemStack offhand = this.mc.player.getOffHandStack();
+        return offhand.isOf(rocket) ? offhand : ItemStack.EMPTY;
+    }
+
     //endregion
 
     //region Camera control
 
     /**
-     * Enables camera control for the current direction.
+     * Enables independent camera control while gliding.
      *
      * @return true when camera control is enabled
      */
     public boolean view() {
-        return this.view(this.direction());
-    }
-
-    /**
-     * Enables camera control while movement input is active.
-     *
-     * @param direction flight direction
-     * @return true when camera control is enabled
-     */
-    private boolean view(Vec3d direction) {
         if (!this.isActive() || this.mc.player == null ||
             !this.mc.player.isGliding()) return false;
-
-        if (direction.lengthSquared() < epsilon) {
-            this.restore();
-            return false;
-        }
 
         if (!this.view.active) {
             this.view.yaw = this.mc.player.getYaw();
@@ -648,8 +785,39 @@ public class ControlFly extends Module {
      */
     public void look(double mx, double my) {
         float pitch = this.view.pitch + (float) (my * shift);
+
         this.view.pitch = MathHelper.clamp(pitch, -90.0F, 90.0F);
         this.view.yaw += (float) (mx * shift);
+
+        if (this.halted()) return;
+
+        if (this.state() == 0) {
+            if (!this.hover.corrected()) this.aim();
+        } else {
+            Player.rotate(this.heading(this.direction()));
+        }
+    }
+
+    /**
+     * Matches the actual player rotation to the virtual camera.
+     */
+    private void aim() {
+        Player.rotate(this.yaw());
+        this.mc.player.setPitch(this.pitch());
+    }
+
+    /**
+     * Restores the player's original camera orientation.
+     */
+    private void restore() {
+        if (!this.view.active) return;
+
+        if (this.mc.player != null) {
+            this.mc.player.setYaw(this.view.yaw);
+            this.mc.player.setPitch(this.view.pitch);
+        }
+
+        this.view.active = false;
     }
 
     /**
@@ -659,6 +827,7 @@ public class ControlFly extends Module {
      */
     public boolean camera() {
         return this.isActive() && this.mc.player != null
+            && this.mc.getCameraEntity() == this.mc.player
             && this.view.active && this.mc.player.isGliding();
     }
 
@@ -682,59 +851,6 @@ public class ControlFly extends Module {
         return this.mc.player.getPitch();
     }
 
-    /**
-     * Restores the player's original camera orientation.
-     */
-    private void restore() {
-        if (!this.view.active) return;
-
-        if (this.mc.player != null) {
-            this.mc.player.setYaw(this.view.yaw);
-            this.mc.player.setPitch(this.view.pitch);
-        }
-
-        this.view.active = false;
-    }
-
-    //endregion
-
-    //region Utilities and validation
-
-    /**
-     * Checks whether collision avoidance has stopped movement.
-     *
-     * @return true while collision avoidance is active
-     */
-    private boolean halted() {
-        ElytraTweaks tweaks = Modules.get().get(ElytraTweaks.class);
-        return tweaks != null && tweaks.halted();
-    }
-
-    /**
-     * Checks whether a firework rocket is available.
-     *
-     * @return true when a rocket can be used
-     */
-    private boolean stocked() {
-        return this.stack().isOf(Items.FIREWORK_ROCKET);
-    }
-
-    /**
-     * Finds an available firework rocket stack.
-     *
-     * @return available firework stack, or empty when unavailable
-     */
-    private ItemStack stack() {
-        ItemStack main = this.mc.player.getMainHandStack();
-        if (main.isOf(Items.FIREWORK_ROCKET)) return main;
-
-        ItemStack offhand = this.mc.player.getOffHandStack();
-        if (offhand.isOf(Items.FIREWORK_ROCKET)) return offhand;
-
-        int slot = Hotbar.find(Items.FIREWORK_ROCKET);
-        return slot >= 0 ? Hotbar.stack(slot) : ItemStack.EMPTY;
-    }
-
     //endregion
 
     //region Data structures
@@ -751,12 +867,8 @@ public class ControlFly extends Module {
      * Tracks the active rocket and pending boost.
      */
     private static class Boost {
-        private int expiry;
-        private int endtime;
-
-        private boolean pending;
-        private boolean automatic;
-
+        private int endtime, expiry;
+        private boolean automatic, pending;
         private FireworkRocketEntity rocket;
     }
 

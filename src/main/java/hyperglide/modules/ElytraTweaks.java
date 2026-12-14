@@ -469,6 +469,18 @@ public class ElytraTweaks extends Module {
     }
 
     /**
+     * Returns the active automatic takeoff delay.
+     *
+     * @return jump hold ticks, or zero when disabled
+     */
+    private int delay() {
+        ControlFly mod = Modules.get().get(ControlFly.class);
+        if (mod != null && mod.automatic()) return mod.delay();
+
+        return this.starter.get() ? this.timer.get() : 0;
+    }
+
+    /**
      * Clears all states and resets the movement control.
      */
     private void reset() {
@@ -618,8 +630,7 @@ public class ElytraTweaks extends Module {
                 this.flight.activate();
             } else if (this.flight.ready()) {
                 this.flight.start();
-            }
-            return;
+            } return;
         }
 
         if (Elytra.equipped()) {
@@ -913,7 +924,8 @@ public class ElytraTweaks extends Module {
      * Starts automatic takeoff after jump is held long enough.
      */
     private void takeoff() {
-        if (this.escaping || !this.starter.get() ||
+        int delay = this.delay();
+        if (this.escaping || delay <= 0 ||
             this.mc.player.isGliding()) {
             this.jump = 0;
             return;
@@ -927,7 +939,7 @@ public class ElytraTweaks extends Module {
             return;
         }
 
-        if (++this.jump < this.timer.get() || this.sync > 0) {
+        if (++this.jump < delay || this.sync > 0) {
             return;
         }
 
