@@ -6,6 +6,7 @@ import hyperglide.utilities.Client;
 import hyperglide.utilities.Elytra;
 import hyperglide.utilities.Flight;
 import hyperglide.utilities.Hotbar;
+import hyperglide.utilities.Hover;
 import hyperglide.utilities.Inventory;
 import hyperglide.utilities.Player;
 import hyperglide.utilities.Takeoff;
@@ -130,9 +131,9 @@ public class ElytraTweaks extends Module {
     private final Setting<Double> distance = this.safety.add(new DoubleSetting.Builder()
         .name("scan-distance")
         .description("Distance ahead in blocks to scan for collisions.")
-        .defaultValue(4.0)
-        .min(2.0)
-        .sliderMax(8.0)
+        .defaultValue(6.0)
+        .min(4.0)
+        .sliderMax(10.0)
         .decimalPlaces(1)
         .visible(this.avoid::get)
         .build()
@@ -184,8 +185,9 @@ public class ElytraTweaks extends Module {
         .build()
     );
 
-    private final Takeoff input = new Takeoff();
     private final Flight flight = Flight.get();
+    private final Takeoff input = new Takeoff();
+    private final Hover hover = new Hover(this::hovering);
 
     private int tap;
     private boolean pressed;
@@ -300,7 +302,7 @@ public class ElytraTweaks extends Module {
      */
     @EventHandler
     private void move(PlayerMoveEvent event) {
-        if (!this.avoiding(event)) {
+        if (this.hover.corrected() || !this.avoiding(event)) {
             this.clear();
             return;
         }
@@ -317,7 +319,7 @@ public class ElytraTweaks extends Module {
         }
 
         if (this.danger(event.movement)) {
-            this.stop(event);
+            this.stop();
         }
     }
 
@@ -521,6 +523,8 @@ public class ElytraTweaks extends Module {
      * Clears collision and boost tracking.
      */
     private void safety() {
+        this.hover.reset();
+
         this.stable = 0;
         this.halt = false;
 
@@ -1271,12 +1275,12 @@ public class ElytraTweaks extends Module {
         double length = safe.lengthSquared();
         if (length <= epsilon || this.danger(safe)) {
             this.stable = 0;
-            this.freeze(event);
+            this.hover.pause();
             return;
         }
 
         if (++this.stable < this.release.get()) {
-            this.freeze(event);
+            this.hover.pause();
             return;
         }
 
@@ -1285,14 +1289,13 @@ public class ElytraTweaks extends Module {
 
     /**
      * Stops the player before a dangerous collision.
-     *
-     * @param event player movement event
      */
-    private void stop(PlayerMoveEvent event) {
+    private void stop() {
         this.stable = 0;
         this.halt = true;
+
         this.sneak(true);
-        this.freeze(event);
+        this.hover.pause(180.0F, -90.0F);
     }
 
     /**
@@ -1307,6 +1310,7 @@ public class ElytraTweaks extends Module {
         this.speed = 0.0;
 
         this.sneak(false);
+        this.hover.resume();
         Player.velocity(event, safe);
     }
 
@@ -1314,9 +1318,12 @@ public class ElytraTweaks extends Module {
      * Resets collision recovery when it is no longer needed.
      */
     private void clear() {
+        this.hover.release();
+
         this.stable = 0;
         this.halt = false;
         this.speed = 0.0;
+
         if (this.sneak) this.sneak(false);
     }
 
@@ -1345,7 +1352,6 @@ public class ElytraTweaks extends Module {
         if (control == null || !control.isActive()) return motion;
 
         Vec3d dir = control.direction();
-
         double target = dir.horizontalLength();
         if (target <= epsilon) return motion;
 
@@ -1354,12 +1360,13 @@ public class ElytraTweaks extends Module {
     }
 
     /**
-     * Stops the player during collision recovery.
+     * Checks whether recovery should hold the player still.
      *
-     * @param event player movement event
+     * @return true while waiting for a safe flight direction
      */
-    private void freeze(PlayerMoveEvent event) {
-        Player.velocity(event, Vec3d.ZERO);
+    private boolean hovering() {
+        return this.isActive() && this.halt
+            && this.avoid.get() && !this.normal();
     }
 
     /**

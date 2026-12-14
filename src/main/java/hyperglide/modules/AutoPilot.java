@@ -9,6 +9,7 @@ import hyperglide.utilities.Client;
 import hyperglide.utilities.Elytra;
 import hyperglide.utilities.Flight;
 import hyperglide.utilities.Hotbar;
+import hyperglide.utilities.Hover;
 import hyperglide.utilities.Placement;
 import hyperglide.utilities.Player;
 import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
@@ -26,6 +27,7 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec2f;
+import net.minecraft.util.math.Vec3d;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -47,6 +49,7 @@ public class AutoPilot extends Module {
     private static final int settle = 5;
 
     private final Flight flight = Flight.get();
+    private final Hover hover = new Hover(this::hovering);
 
     private State state = State.Idle;
     private Route route;
@@ -139,7 +142,10 @@ public class AutoPilot extends Module {
      */
     @EventHandler
     private void tick(TickEvent.Pre event) {
-        if (!this.valid()) return;
+        if (!this.valid()) {
+            this.hover.release();
+            return;
+        }
 
         if (!Elytra.equipped() && Elytra.hotbar() < 0) {
             this.error("Elytra flight is unavailable.");
@@ -196,6 +202,8 @@ public class AutoPilot extends Module {
      * Clears the saved route and runtime state.
      */
     private void reset() {
+        this.hover.reset();
+
         this.route = null;
         this.state = State.Idle;
 
@@ -800,6 +808,9 @@ public class AutoPilot extends Module {
      * Advances after reaching a highway endpoint.
      */
     private void cross() {
+        this.hover.release();
+        this.mc.player.stopGliding();
+
         List<Leg> legs = this.route.legs();
 
         int next = this.leg + 1;
@@ -856,6 +867,7 @@ public class AutoPilot extends Module {
         this.bounce(false);
         this.cancel();
 
+        Hover.rotate(180.0F, 90.0F);
         this.timer = halt;
         return true;
     }
@@ -1424,15 +1436,35 @@ public class AutoPilot extends Module {
     private void stop() {
         this.release();
 
-        this.mc.player.stopGliding();
-        this.mc.player.setVelocity(0.0, 0.0, 0.0);
+        if (this.mc.player.isGliding()) {
+            this.hover.pause();
+        } else {
+            this.hover.release();
+            this.mc.player.setVelocity(Vec3d.ZERO);
+        }
+
         this.mc.player.setSprinting(false);
+    }
 
-        float yaw = this.mc.player.getYaw();
-        yaw = MathHelper.wrapDegrees(yaw + 180.0F);
+    /**
+     * Checks whether a player's flight is currently halted.
+     *
+     * @return true while flight is halted
+     */
+    public boolean halted() {
+        return this.hover.active() && this.hovering();
+    }
 
-        this.mc.player.setYaw(yaw);
-        this.mc.player.setPitch(0.0F);
+    /**
+     * Checks whether a highway transition requires hovering.
+     *
+     * @return true while waiting to cross
+     */
+    private boolean hovering() {
+        if (!this.isActive()) return false;
+
+        return this.state == State.Highway
+            && this.timer > 0 && this.valid();
     }
 
     /**
