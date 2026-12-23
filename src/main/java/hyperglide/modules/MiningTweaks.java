@@ -32,7 +32,7 @@ import java.util.Iterator;
 import java.util.stream.IntStream;
 
 public class MiningTweaks extends Module {
-    private static final int interval = 10;
+    private static final int interval = 15;
     private static final long pause = 250;
     private static final long space = 300;
 
