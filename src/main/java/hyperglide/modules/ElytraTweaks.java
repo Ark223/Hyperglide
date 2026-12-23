@@ -227,6 +227,7 @@ public class ElytraTweaks extends Module {
             .name("toggle-key")
             .description("Toggles spoof without stopping your flight.")
             .defaultValue(Keybind.none())
+            .visible(() -> false)
             .action(this::spoof)
             .build()
         );
