@@ -32,12 +32,13 @@ import java.util.Iterator;
 import java.util.stream.IntStream;
 
 public class MiningTweaks extends Module {
-    private static final int interval = 30;
+    private static final int interval = 10;
     private static final long pause = 250;
+    private static final long space = 300;
 
     private static final int haxis = 16;
     private static final int yaxis = 8;
-    private static final int limit = 7;
+    private static final int limit = 6;
 
     private static final double reach = 5.0;
     private static final double threshold = 0.7;
@@ -171,7 +172,9 @@ public class MiningTweaks extends Module {
     private int scan;
     private int tick;
     private int slot;
+
     private long ready;
+    private long resume;
 
     public MiningTweaks() {
         super(Hyperglide.CATEGORY, "mining-tweaks",
@@ -231,7 +234,7 @@ public class MiningTweaks extends Module {
     }
 
     /**
-     * Renders mining progress, queued blocks and the decoy.
+     * Renders mining progress and queued blocks.
      *
      * @param event 3D render event
      */
@@ -279,7 +282,9 @@ public class MiningTweaks extends Module {
         this.scan = 0;
         this.tick = 0;
         this.slot = -1;
+
         this.ready = 0;
+        this.resume = 0;
     }
 
     /**
@@ -381,6 +386,9 @@ public class MiningTweaks extends Module {
      * Starts the next available primary target.
      */
     private void open() {
+        long timer = System.currentTimeMillis();
+        if (timer < this.resume) return;
+
         if (this.secondary != null && this.decoy(
             this.secondary.slot) == null) return;
 
@@ -439,6 +447,8 @@ public class MiningTweaks extends Module {
         this.packet(Action.STOP_DESTROY_BLOCK, target.pos, target.side);
 
         target.limit = standard;
+        target.normal = false;
+
         this.secondary = target;
         this.primary = null;
     }
@@ -451,10 +461,10 @@ public class MiningTweaks extends Module {
     private boolean parkable() {
         return this.secondary == null
             && System.currentTimeMillis() >= this.ready
-            && this.primary != null && !this.primary.arming
-            && !this.primary.finished()
+            && this.primary != null && !this.primary.arming()
             && this.primary.updated == this.tick
-            && this.primary.work < standard;
+            && this.primary.work < standard
+            && !this.primary.finished();
     }
 
     //endregion
@@ -476,8 +486,7 @@ public class MiningTweaks extends Module {
         this.select(target.slot);
 
         if (selected != target.slot) {
-            target.arming = true;
-            target.ready = this.tick + this.arming.get();
+            this.delay(target);
             return;
         }
 
@@ -493,7 +502,7 @@ public class MiningTweaks extends Module {
         if (target == null || !this.valid(target)) return;
         long timer = System.currentTimeMillis() - target.finish;
 
-        if (target.arming) {
+        if (target.arming()) {
             this.arm(target);
         } else if (!target.finished()) {
             this.work(target);
@@ -537,11 +546,20 @@ public class MiningTweaks extends Module {
             target.slot = slot;
             this.select(slot);
 
-            target.ready = this.tick + this.arming.get();
+            this.delay(target);
             return;
         }
 
         if (this.tick >= target.ready) this.start(target);
+    }
+
+    /**
+     * Schedules the tool synchronization delay.
+     *
+     * @param target target waiting to start
+     */
+    private void delay(Target target) {
+        target.ready = this.tick + this.arming.get();
     }
 
     /**
@@ -552,14 +570,17 @@ public class MiningTweaks extends Module {
     private void start(Target target) {
         target.delta = Math.max(0.0F, this.delta(target));
         target.work = target.delta;
-        target.arming = false;
+        target.ready = -1;
 
         boolean instant = target.delta >= 1.0F;
         BlockPos pos = instant ? null : this.decoy(target.slot);
 
-        target.limit = pos != null ? threshold : standard;
+        target.limit = this.threshold(pos);
+        target.normal = this.normal(pos);
 
         this.packet(Action.START_DESTROY_BLOCK, target.pos, target.side);
+
+        if (target.normal) target.sample = System.nanoTime();
         if (pos != null) this.divert(pos);
 
         this.mc.player.swingHand(Hand.MAIN_HAND);
@@ -567,24 +588,15 @@ public class MiningTweaks extends Module {
     }
 
     /**
-     * Advances mining progress using the highest observed delta.
+     * Advances mining progress for the current target.
      *
      * @param target active mining target
      */
     private void work(Target target) {
-        float delta = this.delta(target);
-
-        target.delta = Math.max(target.delta, delta);
-        target.work += target.delta;
-        target.updated = this.tick;
-
-        BlockPos pos = target == this.primary
-            ? this.decoy(target.slot) : null;
-
-        target.limit = pos != null ? threshold : standard;
-        if (target.work < this.limit(target)) return;
-
-        this.finish(target, pos);
+        BlockPos pos = this.assist(target);
+        if (this.advance(target)) {
+            this.finish(target, pos);
+        }
     }
 
     //endregion
@@ -602,11 +614,13 @@ public class MiningTweaks extends Module {
         if (target != this.primary) return;
 
         this.select(target.slot);
-
-        if (pos == null) pos = this.decoy(target.slot);
-        if (pos != null) this.divert(pos);
-
+        this.divert(target, pos);
         this.packet(Action.STOP_DESTROY_BLOCK, target.pos, target.side);
+
+        if (this.normal(target)) {
+            target.finish = System.currentTimeMillis();
+            this.resume = target.finish + space;
+        }
     }
 
     /**
@@ -618,8 +632,23 @@ public class MiningTweaks extends Module {
         BlockState state = this.mc.world.getBlockState(target.pos);
 
         this.cancel(target);
-        this.remove(target, false);
 
+        if (this.normal(target) && !target.arming()) {
+            long timer = System.currentTimeMillis() + 50L;
+            this.resume = Math.max(this.resume, timer);
+        }
+
+        this.remove(target, false);
+        this.retry(target, state);
+    }
+
+    /**
+     * Queues attempt when the target can still be mined.
+     *
+     * @param target failed target
+     * @param state current block state
+     */
+    private void retry(Target target, BlockState state) {
         if (!this.reachable(target.pos) ||
             !state.equals(target.state) ||
             target.retry >= this.retries.get()) {
@@ -651,7 +680,7 @@ public class MiningTweaks extends Module {
      * @param target target to cancel
      */
     private void cancel(Target target) {
-        if (target.arming) return;
+        if (target.arming()) return;
 
         this.select(target.slot);
         this.packet(Action.ABORT_DESTROY_BLOCK, target.pos, target.side);
@@ -666,9 +695,7 @@ public class MiningTweaks extends Module {
     private void remove(Target target, boolean confirmed) {
         if (target == this.primary) {
             this.primary = null;
-        }
-
-        if (target == this.secondary) {
+        } else if (target == this.secondary) {
             this.secondary = null;
             this.ready = System.currentTimeMillis();
             this.ready += (confirmed ? 50L : pause);
@@ -678,6 +705,86 @@ public class MiningTweaks extends Module {
     //endregion
 
     //region Progress calculation
+
+    /**
+     * Returns the threshold for the current mining mode.
+     *
+     * @param pos active decoy position
+     * @return mining threshold
+     */
+    private double threshold(BlockPos pos) {
+        return pos != null ? threshold : standard;
+    }
+
+    /**
+     * Checks whether a new target requires standard mining.
+     *
+     * @param pos active decoy position
+     * @return true when mining without decoy assistance
+     */
+    private boolean normal(BlockPos pos) {
+        boolean ground = this.mc.player.isOnGround();
+        return pos == null && this.secondary == null
+            && (this.decoy == null || ground);
+    }
+
+    /**
+     * Checks whether a target is using standard packet mining.
+     *
+     * @param target mining target
+     * @return true when mining without decoy assistance
+     */
+    private boolean normal(Target target) {
+        return target == this.primary && target.normal;
+    }
+
+    /**
+     * Advances mining progress for the target.
+     *
+     * @param target active mining target
+     * @return true when the target reaches its work limit
+     */
+    private boolean advance(Target target) {
+        boolean normal = this.normal(target);
+        target.delta = this.speed(target, normal);
+
+        if (normal && !this.sample(target)) {
+            return false;
+        }
+
+        target.work += target.delta;
+        target.updated = this.tick;
+
+        return target.work >= this.limit(target);
+    }
+
+    /**
+     * Returns the breaking delta for the current mining mode.
+     *
+     * @param target target to evaluate
+     * @param normal whether to use the current breaking delta
+     * @return block breaking delta per tick
+     */
+    private float speed(Target target, boolean normal) {
+        if (normal) return this.delta(target.state, target.pos);
+        return Math.max(target.delta, this.delta(target));
+    }
+
+    /**
+     * Checks whether the next mining tick has elapsed.
+     *
+     * @param target active mining target
+     * @return true when another mining tick has elapsed
+     */
+    private boolean sample(Target target) {
+        long time = System.nanoTime();
+        if (time - target.sample < 50000000L) {
+            return false;
+        } else {
+            target.sample += 50000000L;
+            return true;
+        }
+    }
 
     /**
      * Calculates block breaking delta using the tool.
@@ -716,7 +823,8 @@ public class MiningTweaks extends Module {
      * @return adjusted mining threshold
      */
     private double limit(Target target) {
-        return target.limit + target.delta * 1.0F; // 1 tick
+        int mod = this.normal(target) ? 2 : 1;
+        return target.limit + target.delta * mod;
     }
 
     /**
@@ -730,7 +838,7 @@ public class MiningTweaks extends Module {
         if (target.finished()) return 1.0;
 
         double work = target.work;
-        if (!target.arming && !Player.consuming()) {
+        if (!target.arming() && !Player.consuming()) {
             work += target.delta * tick;
         }
 
@@ -815,9 +923,9 @@ public class MiningTweaks extends Module {
     private Tool better(Tool best, Tool tool, boolean required) {
         if (!required || tool.suitable == best.suitable) {
             return tool.speed > best.speed ? tool : best;
+        } else {
+            return tool.suitable ? tool : best;
         }
-
-        return tool.suitable ? tool : best;
     }
 
     /**
@@ -864,6 +972,20 @@ public class MiningTweaks extends Module {
         if (Client.ready() && Client.interaction()) {
             Packets.action(action, pos, this.face(pos, side));
         }
+    }
+
+    /**
+     * Diverts mining to a decoy before stopping the target.
+     *
+     * @param target active mining target
+     * @param pos active decoy position, if available
+     */
+    private void divert(Target target, BlockPos pos) {
+        if (pos == null) pos = this.decoy(target.slot);
+        if (pos == null) return;
+
+        target.normal = false;
+        this.divert(pos);
     }
 
     /**
@@ -937,6 +1059,22 @@ public class MiningTweaks extends Module {
     }
 
     /**
+     * Updates the target's mining mode and returns its decoy.
+     *
+     * @param target active mining target
+     * @return usable decoy position, or null when unavailable
+     */
+    private BlockPos assist(Target target) {
+        BlockPos pos = target == this.primary
+            ? this.decoy(target.slot) : null;
+
+        target.limit = this.threshold(pos);
+        if (pos != null) target.normal = false;
+
+        return pos;
+    }
+
+    /**
      * Returns a suitable decoy, searching only when needed.
      *
      * @param slot mining tool slot
@@ -989,7 +1127,7 @@ public class MiningTweaks extends Module {
         }
 
         double length = origin.getSquaredDistance(this.decoy);
-        if (length < limit * limit) return false;
+        if (length < (double) (limit * limit)) return false;
 
         return this.suitable(state, this.decoy, slot);
     }
@@ -1067,6 +1205,7 @@ public class MiningTweaks extends Module {
 
             if (!Hotbar.stack(index).isEmpty()) {
                 Hotbar.set(index);
+
                 delta = this.delta(state, pos);
                 if (delta >= 1.0F) return true;
             }
@@ -1114,16 +1253,23 @@ public class MiningTweaks extends Module {
 
         Vec3d eye = this.mc.player.getEyePos();
 
-        double px = Math.min(eye.x, pos.getX() + 1.0);
-        double py = Math.min(eye.y, pos.getY() + 1.0);
-        double pz = Math.min(eye.z, pos.getZ() + 1.0);
-
-        double dx = Math.max(pos.getX(), px) - eye.x;
-        double dy = Math.max(pos.getY(), py) - eye.y;
-        double dz = Math.max(pos.getZ(), pz) - eye.z;
+        double dx = this.offset(eye.x, pos.getX());
+        double dy = this.offset(eye.y, pos.getY());
+        double dz = this.offset(eye.z, pos.getZ());
 
         double length = dx * dx + dy * dy + dz * dz;
         return reach >= 0.0 && length <= reach * reach;
+    }
+
+    /**
+     * Returns the offset to the nearest point on a block axis.
+     *
+     * @param eye player eye coordinate
+     * @param pos block coordinate
+     * @return distance along the axis
+     */
+    private double offset(double eye, int pos) {
+        return Math.max(pos, Math.min(eye, pos + 1.0)) - eye;
     }
 
     //endregion
@@ -1162,14 +1308,17 @@ public class MiningTweaks extends Module {
         private final int retry;
 
         private Direction side;
-        private boolean arming;
+        private boolean normal;
 
         private float delta;
         private double work;
         private double limit = standard;
 
-        private int slot, ready;
+        private int slot;
+        private int ready = -1;
         private int updated = -1;
+
+        private long sample;
         private long finish = -1;
 
         /**
@@ -1184,6 +1333,15 @@ public class MiningTweaks extends Module {
             this.pos = request.pos;
             this.state = state;
             this.side = side;
+        }
+
+        /**
+         * Checks whether the tool is synchronizing.
+         *
+         * @return true while waiting to start
+         */
+        private boolean arming() {
+            return this.ready >= 0;
         }
 
         /**
