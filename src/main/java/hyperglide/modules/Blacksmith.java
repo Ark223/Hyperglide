@@ -31,6 +31,7 @@ import net.minecraft.screen.AnvilScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -530,10 +531,15 @@ public class Blacksmith extends Module {
          */
         private Settings settings(Item item) {
             Settings settings = new Settings();
-            SettingGroup group = settings.getDefaultGroup();
+            SettingGroup group = settings.createGroup("Books");
 
             Set<String> values = this.values(item);
-            var entries = Enchants.available(item);
+            var entries = new ArrayList<>(Enchants.available(item));
+
+            entries.sort(Comparator.comparing(entry ->
+                entry.value().description().getString(),
+                String.CASE_INSENSITIVE_ORDER
+            ));
 
             for (var entry : entries) {
                 group.add(this.option(entry, entries, values));
