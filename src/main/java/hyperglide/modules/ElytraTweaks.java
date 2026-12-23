@@ -40,9 +40,7 @@ public class ElytraTweaks extends Module {
     private static final double epsilon = 1.0E-6;
     private static final double drag = 0.99;
 
-    private static final int settle = 4;
     private static final int chest = 6;
-
     private static final int xaxis = 1;
     private static final int zaxis = 2;
     private static final int yaxis = 4;
@@ -181,6 +179,7 @@ public class ElytraTweaks extends Module {
         .name("spoof-mode")
         .description("Keeps a chestplate equipped during elytra flight.")
         .defaultValue(false)
+        .visible(() -> false)
         .onChanged(this::spoof)
         .build()
     );
@@ -376,6 +375,7 @@ public class ElytraTweaks extends Module {
             this.takeoff();
             this.deploy();
         }
+
         this.recover();
     }
 
@@ -563,36 +563,15 @@ public class ElytraTweaks extends Module {
     /**
      * Applies spoof mode or returns to normal elytra flight.
      *
+     * <p> Note: spoof mode is temporarily unsupported.
+     *
      * @param enabled whether spoof mode should be enabled
      */
     private void spoof(boolean enabled) {
         if (!this.isActive()) return;
 
-        if (this.normal()) {
-            this.flight.enabled(false);
-            this.resume = 0;
-            return;
-        }
-
-        boolean flying = this.flight.active() ||
-            Client.ready() && this.mc.player.isGliding();
-
-        if (!enabled && flying && !this.flight.normal()) {
-            this.spoof.set(true);
-            return;
-        }
-
-        this.flight.enabled(enabled);
+        this.flight.enabled(false);
         this.resume = 0;
-
-        if (!enabled) {
-            if (flying) this.resume = settle;
-            return;
-        }
-
-        if (flying && this.flight.standby()) {
-            this.flight.activate();
-        }
     }
 
     //endregion
