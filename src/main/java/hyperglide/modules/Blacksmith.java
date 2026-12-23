@@ -10,13 +10,13 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiTheme;
 import meteordevelopment.meteorclient.gui.WidgetScreen;
 import meteordevelopment.meteorclient.gui.WindowScreen;
-import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
-import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.gui.renderer.GuiRenderer;
+import meteordevelopment.meteorclient.gui.widgets.containers.WSection;
+import meteordevelopment.meteorclient.gui.widgets.containers.WTable;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.ItemSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
-import meteordevelopment.meteorclient.settings.Settings;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.MinecraftClient;
@@ -31,13 +31,7 @@ import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.screen.AnvilScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.function.Supplier;
 
 public class Blacksmith extends Module {
@@ -169,8 +163,7 @@ public class Blacksmith extends Module {
      * Starts the next available combination.
      */
     private void begin() {
-        if (!this.empty() || !Optimizer.ready() ||
-            this.mc.player.experienceLevel <= 0) {
+        if (!this.empty() || !Optimizer.ready()) {
             return;
         }
 
@@ -304,7 +297,7 @@ public class Blacksmith extends Module {
     //region Combo planning
 
     /**
-     * Finds the next affordable combination.
+     * Finds the next available combination.
      *
      * @return planned combination, or null when unavailable
      */
@@ -312,15 +305,14 @@ public class Blacksmith extends Module {
         Set<String> selected = this.enchants.get().get();
         Item item = this.item.get();
 
-        int experience = this.mc.player.experienceLevel;
         List<Optimizer.Input> inventory = this.inventory();
+        Query query = new Query(item, selected, inventory);
+        if (this.query != null && this.query.same(query)) {
+            return null;
+        }
 
-        Query query = new Query(item, selected, experience, inventory);
-        if (this.query != null && this.query.same(query)) return null;
-
-        var plan = Optimizer.find(item, selected, inventory, experience);
+        var plan = Optimizer.find(item, selected, inventory);
         this.query = plan == null ? query.copy() : null;
-
         return plan;
     }
 
@@ -417,11 +409,10 @@ public class Blacksmith extends Module {
      *
      * @param item selected item type
      * @param selected desired enchantments
-     * @param experience available experience levels
      * @param inventory available inventory slots
      */
     private record Query(Item item, Set<String> selected,
-        int experience, List<Optimizer.Input> inventory) {
+        List<Optimizer.Input> inventory) {
 
         /**
          * Checks whether the search inputs are unchanged.
@@ -431,7 +422,6 @@ public class Blacksmith extends Module {
          */
         private boolean same(Query query) {
             if (this.item != query.item ||
-                this.experience != query.experience ||
                 !this.selected.equals(query.selected) ||
                 this.inventory.size() != query.inventory.size()) {
                 return false;
@@ -456,7 +446,7 @@ public class Blacksmith extends Module {
          */
         private Query copy() {
             return new Query(this.item, this.selected,
-                this.experience, this.inventory.stream().map(
+                this.inventory.stream().map(
                     input -> new Optimizer.Input(
                     input.slot(), input.stack().copy()
                 )).toList()
@@ -510,109 +500,7 @@ public class Blacksmith extends Module {
          */
         @Override
         public WidgetScreen createScreen(GuiTheme theme) {
-            Item item = this.item.get();
-
-            return new WindowScreen(theme, "Enchantments") {
-                private WContainer container;
-                private Settings options;
-
-                /**
-                 * Displays the available enchantment settings.
-                 */
-                @Override
-                public void initWidgets() {
-                    this.container = null;
-
-                    if (MinecraftClient.getInstance().world == null) {
-                        this.add(theme.label("Join a world to select enchantments."));
-                        return;
-                    }
-
-                    this.options = Selection.this.settings(item);
-                    this.container = this.add(theme.verticalList()).expandX().widget();
-                    this.container.add(theme.settings(this.options)).expandX();
-                }
-
-                /**
-                 * Refreshes the visibility of compatible enchantments.
-                 */
-                @Override
-                public void tick() {
-                    super.tick();
-
-                    if (this.container == null) return;
-                    this.options.tick(this.container, theme);
-                }
-            };
-        }
-
-        /**
-         * Builds the enchantment selection settings.
-         *
-         * @param item selected item type
-         * @return available enchantment settings
-         */
-        private Settings settings(Item item) {
-            Settings settings = new Settings();
-            SettingGroup group = settings.createGroup("Books");
-
-            Set<String> values = this.values(item);
-            var entries = new ArrayList<>(Enchants.available(item));
-
-            entries.sort(Comparator.comparing(entry ->
-                entry.value().description().getString(),
-                String.CASE_INSENSITIVE_ORDER
-            ));
-
-            for (var entry : entries) {
-                group.add(this.option(entry, entries, values));
-            }
-
-            return settings;
-        }
-
-        /**
-         * Creates an option for an applicable enchantment.
-         *
-         * @param entry enchantment entry
-         * @param entries available enchantments
-         * @param values selected enchantment identifiers
-         * @return enchantment selection option
-         */
-        private Setting<Boolean> option(RegistryEntry<Enchantment> entry,
-            List<RegistryEntry<Enchantment>> entries, Set<String> values) {
-
-            String id = Enchants.id(entry);
-            String name = entry.value().description().getString();
-
-            return new BoolSetting.Builder()
-                .name(name)
-                .description(Enchantment.getName(entry,
-                    entry.value().getMaxLevel()).getString())
-                .defaultValue(values.contains(id))
-                .visible(() -> this.visible(entry, entries, values))
-                .onChanged(value -> {
-                    if (value) values.add(id);
-                    else values.remove(id);
-                }).build();
-        }
-
-        /**
-         * Checks whether an enchantment should be shown.
-         *
-         * @param entry enchantment entry
-         * @param entries available enchantments
-         * @param values selected enchantment identifiers
-         * @return true when selected or compatible with the selection
-         */
-        private boolean visible(RegistryEntry<Enchantment> entry,
-            List<RegistryEntry<Enchantment>> entries, Set<String> values) {
-
-            return values.contains(Enchants.id(entry))
-                || entries.stream().noneMatch(other ->
-                   values.contains(Enchants.id(other)) &&
-                   !Enchantment.canBeCombined(entry, other)
-                );
+            return new Editor(theme, this);
         }
 
         /**
@@ -679,6 +567,156 @@ public class Blacksmith extends Module {
             }
 
             return this;
+        }
+    }
+
+    //endregion
+
+    //region Enchantment editor
+
+    /**
+     * Displays and updates the enchantment selection.
+     */
+    private static final class Editor extends WindowScreen {
+        private final Item item;
+        private final Set<String> values;
+        private final Set<String> defaults;
+
+        private List<RegistryEntry<Enchantment>> entries;
+        private boolean changed;
+        private WTable table;
+
+        /**
+         * Opens the editor for the selected item.
+         *
+         * @param theme active GUI theme
+         * @param selection enchantment selection
+         */
+        private Editor(GuiTheme theme, Selection selection) {
+            super(theme, "Enchantments");
+
+            this.item = selection.item.get();
+            this.values = selection.values(this.item);
+            this.defaults = Set.copyOf(this.values);
+        }
+
+        /**
+         * Displays the available enchantments.
+         */
+        @Override
+        public void initWidgets() {
+            this.table = null;
+
+            if (MinecraftClient.getInstance().world == null) {
+                this.add(theme.label("Join a world to select enchantments."));
+                return;
+            }
+
+            this.entries = this.entries();
+
+            WSection section = theme.section("Books", true);
+            section = this.add(section).expandX().widget();
+
+            this.table = section.add(theme.table()).expandX().widget();
+            this.refresh();
+        }
+
+        /**
+         * Refreshes the list after selection changes.
+         */
+        @Override
+        public void tick() {
+            super.tick();
+
+            if (this.changed && this.table != null) {
+                this.refresh();
+            }
+        }
+
+        /**
+         * Rebuilds the compatible enchantment rows.
+         */
+        private void refresh() {
+            this.changed = false;
+            this.table.clear();
+
+            for (var entry : this.entries) {
+                if (this.visible(entry)) {
+                    this.row(entry);
+                }
+            }
+        }
+
+        /**
+         * Adds an enchantment and its selection controls.
+         *
+         * @param entry enchantment to display
+         */
+        private void row(RegistryEntry<Enchantment> entry) {
+            String id = Enchants.id(entry);
+            String name = entry.value().description().getString();
+
+            var text = Enchantment.getName(entry, entry.value().getMaxLevel());
+            var label = this.table.add(theme.label(name)).expandCellX().widget();
+            label.tooltip = text.getString();
+
+            var controls = this.table.add(theme.horizontalList()).right().widget();
+            var checkbox = controls.add(theme.checkbox(this.values.contains(id))).widget();
+            checkbox.action = () -> this.select(entry, checkbox.checked);
+
+            var reset = controls.add(theme.button(GuiRenderer.RESET)).widget();
+            reset.action = () -> this.select(entry, this.defaults.contains(id));
+            reset.tooltip = "Reset";
+
+            this.table.row();
+        }
+
+        /**
+         * Updates the selected enchantments.
+         *
+         * @param entry enchantment to update
+         * @param enabled whether to select the enchantment
+         */
+        private void select(RegistryEntry<Enchantment> entry, boolean enabled) {
+            String id = Enchants.id(entry);
+
+            if (!enabled) {
+                this.values.remove(id);
+            } else if (this.visible(entry)) {
+                this.values.add(id);
+            }
+
+            this.changed = true;
+        }
+
+        /**
+         * Returns applicable enchantments sorted by name.
+         *
+         * @return sorted enchantment entries
+         */
+        private List<RegistryEntry<Enchantment>> entries() {
+            var entries = new ArrayList<>(Enchants.available(this.item));
+
+            entries.sort(Comparator.comparing(entry ->
+                entry.value().description().getString(),
+                String.CASE_INSENSITIVE_ORDER
+            ));
+
+            return entries;
+        }
+
+        /**
+         * Checks whether an enchantment should be shown.
+         *
+         * @param entry enchantment entry
+         * @return true when selected or compatible with the selection
+         */
+        private boolean visible(RegistryEntry<Enchantment> entry) {
+            return this.values.contains(Enchants.id(entry))
+                || this.entries.stream().noneMatch(other ->
+                   this.values.contains(Enchants.id(other))
+                && !Enchantment.canBeCombined(entry, other)
+            );
         }
     }
 

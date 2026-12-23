@@ -10,15 +10,7 @@ import net.minecraft.registry.entry.RegistryEntry;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BinaryOperator;
 
@@ -34,23 +26,21 @@ public final class Optimizer {
     //region Item combinations
 
     /**
-     * Finds the next affordable anvil operation.
+     * Finds the next available anvil operation.
      *
      * @param item selected item type
      * @param selected desired enchantments
      * @param inventory available inventory slots
-     * @param experience available experience levels
      * @return next combination, or null when unavailable
      */
-    public static Plan find(Item item, Set<String> selected,
-        List<Input> inventory, int experience) {
-
-        if (selected.isEmpty() || experience <= 0) return null;
+    public static Plan find(Item item,
+        Set<String> selected, List<Input> inventory) {
+        if (selected.isEmpty()) return null;
 
         var entries = Enchants.selection(item, selected);
         if (entries == null) return null;
 
-        Request request = new Request(item, selected, entries, experience);
+        Request request = new Request(item, selected, entries);
         Candidates candidates = scan(request, inventory);
 
         candidates.targets.sort(
@@ -237,31 +227,34 @@ public final class Optimizer {
     }
 
     /**
-     * Finds an affordable book to apply directly.
+     * Finds a valid book to apply directly.
      *
      * @param request combination request
      * @param target item to enchant
      * @param books available books
      * @return direct combination, or null when unavailable
      */
-    private static Plan direct(Request request, Candidate target, List<Candidate> books) {
+    private static Plan direct(Request request,
+        Candidate target, List<Candidate> books) {
+
         return books.stream()
-            .filter(book -> request.affordable(target.cost(book)))
+            .filter(book -> valid(target.cost(book)))
             .min(priority(target))
-            .map(book -> plan(request, target, book)).orElse(null);
+            .map(book -> plan(request, target, book))
+            .orElse(null);
     }
 
     /**
-     * Captures an affordable anvil combination.
+     * Captures a valid anvil combination.
      *
      * @param request combination request
      * @param target left ingredient
      * @param source right ingredient
-     * @return planned combination, or null when unaffordable
+     * @return planned combination, or null when invalid
      */
     private static Plan plan(Request request, Candidate target, Candidate source) {
         int cost = target.cost(source);
-        if (!request.affordable(cost)) return null;
+        if (!valid(cost)) return null;
 
         Input left = target.input, right = source.input;
         var expected = Enchants.merge(left.stack, right.stack);
@@ -270,6 +263,16 @@ public final class Optimizer {
             Set.copyOf(request.selected), left.slot, right.slot,
             left.stack.copy(), right.stack.copy(), expected, cost
         );
+    }
+
+    /**
+     * Checks whether a combination is within the anvil limit.
+     *
+     * @param cost combination cost
+     * @return true when the cost is valid
+     */
+    private static boolean valid(int cost) {
+        return cost > 0 && cost <= maximum;
     }
 
     /**
@@ -467,15 +470,14 @@ public final class Optimizer {
     }
 
     /**
-     * Holds the selected item, enchantments and available levels.
+     * Holds the selected item and enchantments.
      *
      * @param type selected item type
      * @param selected desired enchantments
      * @param entries selected enchantment entries
-     * @param levels available experience levels
      */
     private record Request(Item type, Set<String> selected,
-        List<RegistryEntry<Enchantment>> entries, int levels) {
+        List<RegistryEntry<Enchantment>> entries) {
 
         /**
          * Checks whether an enchantment suits the combination.
@@ -488,16 +490,6 @@ public final class Optimizer {
         private boolean accepts(
             RegistryEntry<Enchantment> entry, boolean chosen, boolean book) {
             return book ? chosen : Enchants.compatible(entry, this.entries);
-        }
-
-        /**
-         * Checks whether a combination is affordable.
-         *
-         * @param cost combination cost
-         * @return true when within the applicable level limit
-         */
-        private boolean affordable(int cost) {
-            return cost > 0 && cost <= Math.min(maximum, this.levels);
         }
     }
 
