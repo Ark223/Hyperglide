@@ -10,6 +10,7 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiTheme;
 import meteordevelopment.meteorclient.gui.WidgetScreen;
 import meteordevelopment.meteorclient.gui.WindowScreen;
+import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.ItemSetting;
@@ -512,13 +513,35 @@ public class Blacksmith extends Module {
             Item item = this.item.get();
 
             return new WindowScreen(theme, "Enchantments") {
+                private WContainer container;
+                private Settings options;
+
+                /**
+                 * Displays the available enchantment settings.
+                 */
                 @Override
                 public void initWidgets() {
+                    this.container = null;
+
                     if (MinecraftClient.getInstance().world == null) {
                         this.add(theme.label("Join a world to select enchantments."));
-                    } else {
-                        this.add(theme.settings(Selection.this.settings(item))).expandX();
+                        return;
                     }
+
+                    this.options = Selection.this.settings(item);
+                    this.container = this.add(theme.verticalList()).expandX().widget();
+                    this.container.add(theme.settings(this.options)).expandX();
+                }
+
+                /**
+                 * Refreshes the visibility of compatible enchantments.
+                 */
+                @Override
+                public void tick() {
+                    super.tick();
+
+                    if (this.container == null) return;
+                    this.options.tick(this.container, theme);
                 }
             };
         }
