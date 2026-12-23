@@ -54,19 +54,19 @@ public class Blacksmith extends Module {
         .build()
     );
 
-    private final Setting<Selection> enchants = this.general.add(new Config.Editor<>(
-        "enchantments", "Enchantments to apply to the selected item.",
-        new Selection(this.item::get), () -> Enchants.supported(this.item.get())
-    ));
-
     private final Setting<Integer> delay = this.general.add(new IntSetting.Builder()
         .name("action-delay")
         .description("Ticks to wait between inventory actions.")
         .defaultValue(3)
         .min(1)
-        .sliderMax(10)
+        .sliderMax(5)
         .build()
     );
+
+    private final Setting<Selection> enchants = this.general.add(new Config.Editor<>(
+        "enchantments", "Enchantments to apply to the selected item.",
+        new Selection(this.item::get), () -> Enchants.supported(this.item.get())
+    ));
 
     private AnvilScreenHandler anvil;
     private Optimizer.Plan plan;
@@ -554,9 +554,7 @@ public class Blacksmith extends Module {
             List<RegistryEntry<Enchantment>> entries, Set<String> values) {
 
             String id = Enchants.id(entry);
-
-            var key = entry.getKey().orElseThrow().getValue();
-            String name = key.getPath().replace('_', '-');
+            String name = entry.value().description().getString();
 
             return new BoolSetting.Builder()
                 .name(name)
