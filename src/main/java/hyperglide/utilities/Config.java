@@ -295,7 +295,7 @@ public final class Config implements API.Generic<Config> {
          */
         @Override
         public WidgetScreen createScreen(GuiTheme theme) {
-            return new WindowScreen(theme, "Entity configs") {
+            return new WindowScreen(theme, "Entity Configs") {
                 @Override
                 public void initWidgets() {
                     if (entities.get().isEmpty()) {
