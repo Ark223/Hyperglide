@@ -41,6 +41,7 @@ Alternatively, use the corresponding Baritone library included in the `/libs` fo
 - **Air Place** - Allows blocks to be placed in the air without requiring the adjacent surface
 - **Auto Pilot** - Automatically navigates through the nether using calculated travel route
 - **Auto Web** - Places cobwebs around selected entities with optional movement prediction
+- **Blacksmith** - Quickly combines items with enchanted books using optimized anvil costs
 - **Bounce Fly** - Uses elytra bouncing for fast highway travel with optional obstacle passing
 - **Control Fly** - Provides controlled elytra flight with automatic stabilization and boosting
 - **Deep Trace** - Highlights unusual dropped items and dungeon mobs below the surface
@@ -58,6 +59,7 @@ Alternatively, use the corresponding Baritone library included in the `/libs` fo
 - **Overview** - Displays a content icon on shulker boxes and bundles for quick identification
 - **Raid Starter** - Automatically drinks ominous bottles to start the raid for repeated farming
 - **Self Trapper** - Builds a configurable block trap around the player with queued placements
+- **Spawner ESP** - Highlights spawners containing selected entities with customizable visuals
 - **Trigger Bot** - Attacks selected entities under the crosshair, including targets through walls
 
 ## 📁 Project Structure
