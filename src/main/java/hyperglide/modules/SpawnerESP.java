@@ -16,6 +16,7 @@ import net.minecraft.block.spawner.TrialSpawnerLogic;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.attribute.DefaultAttributeRegistry;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.chunk.WorldChunk;
 import java.util.ArrayList;
@@ -32,6 +33,9 @@ public class SpawnerESP extends Module {
         .name("entities")
         .description("Entities to search for in spawners.")
         .defaultValue(EntityType.BREEZE)
+        .filter(type -> type != EntityType.PLAYER
+             && type != EntityType.ARMOR_STAND
+             && DefaultAttributeRegistry.hasDefinitionFor(type))
         .onChanged(types -> this.timer = 0)
         .build()
     );
