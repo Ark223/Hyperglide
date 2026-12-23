@@ -116,7 +116,7 @@ public final class Hotbar {
      * @param pos destination used to check the collision shape
      * @return matching hotbar slot, or -1 when unavailable
      */
-    public static int block(BlockFilter filter, BlockPos pos) {
+    public static int block(Filter filter, BlockPos pos) {
         return find(stack -> {
             if (!(stack.getItem() instanceof BlockItem item)) {
                 return false;

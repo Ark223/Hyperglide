@@ -2,7 +2,7 @@ package hyperglide.modules;
 
 import hyperglide.Hyperglide;
 import hyperglide.utilities.Baritone;
-import hyperglide.utilities.BlockFilter;
+import hyperglide.utilities.Filter;
 import hyperglide.utilities.Client;
 import hyperglide.utilities.Hotbar;
 import hyperglide.utilities.Placement;
@@ -30,7 +30,7 @@ public class SelfTrapper extends Module {
     private final SettingGroup control = this.settings.createGroup("Control");
     private final SettingGroup visuals = this.settings.createGroup("Visuals");
 
-    private final BlockFilter filter = new BlockFilter(
+    private final Filter filter = new Filter(
         this.general, "Blocks used by Self Trapper."
     );
 

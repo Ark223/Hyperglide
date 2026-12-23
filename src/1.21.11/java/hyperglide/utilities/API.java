@@ -3,6 +3,10 @@ package hyperglide.utilities;
 import com.mojang.authlib.GameProfile;
 import hyperglide.mixin.EntityAccessor;
 import hyperglide.mixin.InputAccessor;
+import meteordevelopment.meteorclient.gui.GuiTheme;
+import meteordevelopment.meteorclient.gui.WidgetScreen;
+import meteordevelopment.meteorclient.settings.GenericSetting;
+import meteordevelopment.meteorclient.settings.IGeneric;
 import net.minecraft.block.Block;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.input.Input;
@@ -234,6 +238,21 @@ public final class API {
             double dx = sin[next] - sin[idx];
             double dy = cos[next] - cos[idx];
             angle[idx] = Math.atan2(dx, dy);
+        }
+    }
+
+    /**
+     * Provides a shared interface for generic settings.
+     *
+     * @param <T> setting data type
+     */
+    public interface Generic<T extends Generic<T>> extends IGeneric<T> {
+        WidgetScreen createScreen(GuiTheme theme);
+
+        @Override
+        default WidgetScreen createScreen(
+            GuiTheme theme, GenericSetting<T> setting) {
+            return this.createScreen(theme);
         }
     }
 }

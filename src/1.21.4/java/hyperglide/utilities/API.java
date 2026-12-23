@@ -3,6 +3,9 @@ package hyperglide.utilities;
 import com.mojang.authlib.GameProfile;
 import hyperglide.mixin.EntityAccessor;
 import hyperglide.mixin.InputAccessor;
+import meteordevelopment.meteorclient.gui.utils.IScreenFactory;
+import meteordevelopment.meteorclient.utils.misc.ICopyable;
+import meteordevelopment.meteorclient.utils.misc.ISerializable;
 import net.minecraft.block.Block;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.input.Input;
@@ -239,4 +242,12 @@ public final class API {
             angle[idx] = Math.atan2(dx, dy);
         }
     }
+
+    /**
+     * Provides a shared interface for generic settings.
+     *
+     * @param <T> setting data type
+     */
+    public interface Generic<T extends Generic<T>> extends
+        ICopyable<T>, ISerializable<T>, IScreenFactory {}
 }

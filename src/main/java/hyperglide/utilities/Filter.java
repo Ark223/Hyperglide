@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * Handles block whitelist and blacklist settings.
  */
-public final class BlockFilter {
+public final class Filter {
     private final Setting<List<Block>> blocks;
     private final Setting<Mode> mode;
 
@@ -28,7 +28,7 @@ public final class BlockFilter {
      * @param group setting group receiving the settings
      * @param description block list description
      */
-    public BlockFilter(SettingGroup group, String description) {
+    public Filter(SettingGroup group, String description) {
         this.blocks = group.add(new BlockListSetting.Builder()
             .name("blocks")
             .description(description)
