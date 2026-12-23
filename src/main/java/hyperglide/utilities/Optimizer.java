@@ -73,7 +73,7 @@ public final class Optimizer {
     }
 
     /**
-     * Collects eligible items and books from the inventory.
+     * Collects suitable items and books from the inventory.
      *
      * @param request combination request
      * @param inventory available inventory slots
@@ -107,12 +107,12 @@ public final class Optimizer {
     }
 
     /**
-     * Reads the enchantments eligible for a combination.
+     * Reads the enchantments suitable for a combination.
      *
      * @param input inventory slot and stack
      * @param request combination request
      * @param book whether the stack is a source book
-     * @return eligible ingredient, or null when unsuitable
+     * @return suitable ingredient, or null when unsuitable
      */
     private static Candidate candidate(Input input, Request request, boolean book) {
         var component = Enchants.component(input.stack);
@@ -276,7 +276,7 @@ public final class Optimizer {
     }
 
     /**
-     * Checks whether a stack is eligible for combination.
+     * Checks whether a stack is suitable for combination.
      *
      * @param stack item or enchanted book
      * @return true when a single item is within the repair limit
@@ -505,7 +505,7 @@ public final class Optimizer {
     }
 
     /**
-     * Holds the eligible anvil ingredients.
+     * Holds the suitable anvil ingredients.
      *
      * @param books available enchanted books
      * @param targets items awaiting enchantments
