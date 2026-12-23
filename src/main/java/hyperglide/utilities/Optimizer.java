@@ -29,9 +29,6 @@ public final class Optimizer {
     private static final int capacity = 8;
     private static final int maximum = 39;
 
-    /**
-     * Prevents instantiation of the utility class.
-     */
     private Optimizer() {}
 
     //region Item combinations

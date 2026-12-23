@@ -29,9 +29,6 @@ public final class Enchants {
 
     private static final Map<String, List<String>> catalog = load();
 
-    /**
-     * Prevents instantiation of the utility class.
-     */
     private Enchants() {}
 
     //region Item compatibility
